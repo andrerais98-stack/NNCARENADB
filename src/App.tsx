@@ -263,6 +263,7 @@ export default function App() {
   const state: KartuSongState = activeTournament
     ? {
         ...activeTournament.state,
+        branding: globalBranding,
         adminAccounts: managedAdmins,
       }
     : buildEmptyKartuSongState(globalBranding, managedAdmins);
@@ -374,7 +375,7 @@ export default function App() {
                   rounds: nextRounds,
                   livescoreSettings:
                     data.livescoreSettings ?? trn.state.livescoreSettings,
-                  branding: data.branding ?? trn.state.branding,
+                  branding: globalBrandingRef.current,
                 },
               };
             }),
@@ -480,16 +481,19 @@ export default function App() {
         if (!snap.exists()) return;
         const data = snap.data();
         const defaults = buildDefaultBranding();
-        if (
-          typeof data?.backgroundUrl === 'string' &&
-          typeof data?.logoUrl === 'string'
-        ) {
+        const hasAnyBrandingField =
+          typeof data?.backgroundUrl === 'string' ||
+          typeof data?.logoUrl === 'string' ||
+          typeof data?.backgroundOpacity === 'number' ||
+          typeof data?.logoOpacity === 'number';
+        if (hasAnyBrandingField) {
           const remoteBranding: AppBranding = {
-            backgroundUrl: sanitizeFirestoreMediaUrl(data.backgroundUrl, defaults.backgroundUrl),
-            backgroundOpacity: clampOpacity(data.backgroundOpacity, defaults.backgroundOpacity),
-            logoUrl: sanitizeFirestoreMediaUrl(data.logoUrl, defaults.logoUrl),
-            logoOpacity: clampOpacity(data.logoOpacity, defaults.logoOpacity),
+            backgroundUrl: sanitizeFirestoreMediaUrl(data?.backgroundUrl, defaults.backgroundUrl),
+            backgroundOpacity: clampOpacity(data?.backgroundOpacity, defaults.backgroundOpacity),
+            logoUrl: sanitizeFirestoreMediaUrl(data?.logoUrl, defaults.logoUrl),
+            logoOpacity: clampOpacity(data?.logoOpacity, defaults.logoOpacity),
           };
+          globalBrandingRef.current = remoteBranding;
           setGlobalBranding(remoteBranding);
           setStore((prevStore) => ({
             ...prevStore,
@@ -665,20 +669,7 @@ export default function App() {
             if (typeof d.name !== 'string' || d.name.trim().length === 0) return;
 
             const existing = prevById.get(docSnap.id);
-            const fallbackBranding =
-              existing?.state.branding ?? globalBrandingRef.current ?? defaultBranding;
-            const resolvedBranding: AppBranding = {
-              logoUrl: sanitizeFirestoreMediaUrl(d.logoUrl, fallbackBranding.logoUrl),
-              backgroundUrl: sanitizeFirestoreMediaUrl(
-                d.backgroundUrl,
-                fallbackBranding.backgroundUrl
-              ),
-              logoOpacity: clampOpacity(d.logoOpacity, fallbackBranding.logoOpacity),
-              backgroundOpacity: clampOpacity(
-                d.backgroundOpacity,
-                fallbackBranding.backgroundOpacity
-              ),
-            };
+            const resolvedBranding: AppBranding = globalBrandingRef.current ?? defaultBranding;
             const resolvedMaxPlayers =
               typeof d.maxPlayers === 'number'
                 ? clampMaxPlayers(d.maxPlayers)
@@ -2030,8 +2021,17 @@ export default function App() {
       })),
     }));
 
-    if (previewActive || !auth.currentUser || !auth.currentUser.emailVerified) {
-      setCloudStatus('Login Google Admin untuk menyimpan tampilan ke Cloud Firestore');
+    if (previewActive) {
+      return;
+    }
+
+    if (!auth.currentUser || !auth.currentUser.emailVerified) {
+      const msg =
+        'Login dengan akun Google Admin terverifikasi agar perubahan tampilan tersimpan ke Cloud Firestore.';
+      setCloudStatus(msg);
+      if (urlChanged) {
+        throw new Error(msg);
+      }
       return;
     }
 
@@ -2046,7 +2046,7 @@ export default function App() {
           backgroundOpacity: safeBranding.backgroundOpacity,
           updatedAt: serverTimestamp(),
         }).catch(() => {});
-        await syncStateToCloud(updatedActive);
+        void syncStateToCloud(updatedActive).catch(() => {});
       }
     };
 
@@ -2060,7 +2060,7 @@ export default function App() {
     } else {
       brandingSyncTimerRef.current = window.setTimeout(() => {
         brandingSyncTimerRef.current = null;
-        void persistBranding();
+        void persistBranding().catch(() => {});
       }, 450);
     }
   };

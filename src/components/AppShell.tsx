@@ -27,6 +27,8 @@ import type {
   TournamentItem,
   TournamentLifecycleStatus,
 } from '../types/tournament';
+import { ASSET_PATHS } from '../utils/menuConfig';
+import { ResilientImage } from './ResilientImage';
 
 interface AppShellProps {
   session: AuthenticatedSession | null;
@@ -272,11 +274,11 @@ export const AppShell: React.FC<AppShellProps> = ({
     >
       {/* Full-bleed Customizable Background */}
       <div className="fixed inset-0 z-0 pointer-events-none select-none overflow-hidden">
-        <img
+        <ResilientImage
           src={branding.backgroundUrl}
+          fallbackSrc={ASSET_PATHS.background}
           alt=""
           aria-hidden="true"
-          referrerPolicy="no-referrer"
           style={{ opacity: branding.backgroundOpacity }}
           className="w-full h-full object-cover object-center transition-opacity duration-200"
         />
@@ -299,10 +301,10 @@ export const AppShell: React.FC<AppShellProps> = ({
             aria-label="Beranda NNC Arena"
             className="flex flex-col items-center gap-1 focus-visible:rounded-lg"
           >
-            <img
+            <ResilientImage
               src={branding.logoUrl}
+              fallbackSrc={ASSET_PATHS.logo}
               alt="Logo Turnamen Kartu Song"
-              referrerPolicy="no-referrer"
               style={{ opacity: branding.logoOpacity }}
               className="h-20 w-auto object-contain drop-shadow-[0_4px_16px_rgba(244,196,78,0.4)] transition-opacity duration-200"
             />
@@ -375,8 +377,9 @@ export const AppShell: React.FC<AppShellProps> = ({
           />
           <aside className="relative z-10 w-64 max-w-[82vw] h-full bg-[#070E1F] border-r border-[#EAB642]/50 flex flex-col shadow-2xl">
             <div className="p-4 border-b border-[#EAB642]/30 flex items-center justify-between">
-              <img
+              <ResilientImage
                 src={branding.logoUrl}
+                fallbackSrc={ASSET_PATHS.logo}
                 alt="Logo Turnamen Kartu Song"
                 style={{ opacity: branding.logoOpacity }}
                 className="h-12 w-auto object-contain"
@@ -466,8 +469,9 @@ export const AppShell: React.FC<AppShellProps> = ({
                 className="lg:hidden shrink-0"
                 aria-label="Beranda"
               >
-                <img
+                <ResilientImage
                   src={branding.logoUrl}
+                  fallbackSrc={ASSET_PATHS.logo}
                   alt="Logo Aplikasi"
                   style={{ opacity: branding.logoOpacity }}
                   className="h-10 w-auto object-contain drop-shadow-[0_2px_10px_rgba(244,196,78,0.35)]"

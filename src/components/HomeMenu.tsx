@@ -23,12 +23,14 @@ import type {
   TournamentLifecycleStatus,
 } from '../types/tournament';
 import {
+  ASSET_PATHS,
   getNextSlideIndex,
   HERO_SLIDES,
   HOME_MENU_ITEMS,
   type HomeSectionId,
 } from '../utils/menuConfig';
 import { MenuSpriteIcon } from './MenuSpriteIcon';
+import { ResilientImage } from './ResilientImage';
 
 interface HomeMenuProps {
   session: AuthenticatedSession | null;
@@ -129,11 +131,11 @@ export const HomeMenu: React.FC<HomeMenuProps> = ({
     >
       {/* Full-bleed Customizable Background Artwork */}
       <div className="fixed inset-0 z-0 pointer-events-none select-none overflow-hidden">
-        <img
+        <ResilientImage
           src={branding.backgroundUrl}
+          fallbackSrc={ASSET_PATHS.background}
           alt=""
           aria-hidden="true"
-          referrerPolicy="no-referrer"
           style={{ opacity: branding.backgroundOpacity }}
           className="w-full h-full object-cover object-center transition-opacity duration-200"
         />
@@ -156,10 +158,10 @@ export const HomeMenu: React.FC<HomeMenuProps> = ({
             aria-label="Beranda Tournament Kartu"
             className="flex items-center shrink-0 focus-visible:rounded-lg"
           >
-            <img
+            <ResilientImage
               src={branding.logoUrl}
+              fallbackSrc={ASSET_PATHS.logo}
               alt="Logo NNC Arena Tournament Kartu"
-              referrerPolicy="no-referrer"
               style={{ opacity: branding.logoOpacity }}
               className="h-11 sm:h-16 md:h-18 w-auto object-contain drop-shadow-[0_4px_14px_rgba(244,196,78,0.35)] transition-opacity duration-200"
             />
@@ -365,10 +367,9 @@ export const HomeMenu: React.FC<HomeMenuProps> = ({
                   const content = (
                     <div className="arena-panel-subtle rounded-xl p-3 border border-amber-400/40 hover:border-[#FCE082] transition-colors flex items-center gap-3 h-full">
                       {slot.imageUrl && (
-                        <img
+                        <ResilientImage
                           src={slot.imageUrl}
                           alt={slot.title}
-                          referrerPolicy="no-referrer"
                           className="w-14 h-14 rounded-lg object-cover border border-amber-400/40 shrink-0"
                         />
                       )}

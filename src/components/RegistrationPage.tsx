@@ -22,6 +22,8 @@ import {
 } from 'lucide-react';
 import type { BankAccount, BankType, KartuSongState, Participant } from '../types/tournament';
 import { uploadImageToImgbb } from '../utils/imgbbUpload';
+import { getAccessibleImageUrl } from '../utils/imageFallback';
+import { ResilientImage } from './ResilientImage';
 import {
   BANK_OPTIONS,
   buildWhatsappGroupInviteUrl,
@@ -1309,7 +1311,7 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <img
+            <ResilientImage
               src={previewProof}
               alt="Bukti Transfer"
               className="w-full max-h-[70vh] object-contain rounded-lg border border-slate-700"
@@ -1317,7 +1319,7 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
             {previewProof.startsWith('https://') && (
               <div className="flex justify-end">
                 <a
-                  href={previewProof}
+                  href={getAccessibleImageUrl(previewProof) || previewProof}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-300 hover:text-amber-200"

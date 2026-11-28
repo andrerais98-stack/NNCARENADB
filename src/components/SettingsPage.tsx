@@ -23,7 +23,9 @@ import type {
   ScreenOrientationMode,
 } from '../types/tournament';
 import { buildDefaultBranding, simpleSyncHash } from '../utils/tournamentEngine';
-import { uploadImageToImgbb } from '../utils/imgbbUpload';
+import { isSafeHttpsImageUrl, uploadImageToImgbb } from '../utils/imgbbUpload';
+import { ASSET_PATHS } from '../utils/menuConfig';
+import { ResilientImage } from './ResilientImage';
 
 interface SettingsPageProps {
   session: AuthenticatedSession;
@@ -88,13 +90,27 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [selfNewPassword, setSelfNewPassword] = useState('');
   const [syncing, setSyncing] = useState(false);
 
-  // ImgBB upload states per branding image
+  // ImgBB upload states & live local preview per branding image
   const [uploadingField, setUploadingField] = useState<{
     backgroundUrl: boolean;
     logoUrl: boolean;
   }>({
     backgroundUrl: false,
     logoUrl: false,
+  });
+  const [localPreview, setLocalPreview] = useState<{
+    backgroundUrl: string | null;
+    logoUrl: string | null;
+  }>({
+    backgroundUrl: null,
+    logoUrl: null,
+  });
+  const [manualUrlInput, setManualUrlInput] = useState<{
+    backgroundUrl: string;
+    logoUrl: string;
+  }>({
+    backgroundUrl: '',
+    logoUrl: '',
   });
   const [uploadErrors, setUploadErrors] = useState<{
     backgroundUrl: string | null;
@@ -116,6 +132,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
 
+    const previewObjectUrl = URL.createObjectURL(file);
+    setLocalPreview((prev) => ({ ...prev, [field]: previewObjectUrl }));
     setUploadErrors((prev) => ({ ...prev, [field]: null }));
     setUploadingField((prev) => ({ ...prev, [field]: true }));
 
@@ -131,8 +149,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
 
       flashNotice(
         field === 'backgroundUrl'
-          ? 'Gambar background berhasil diunggah ke ImgBB dan disimpan ke pengaturan tampilan!'
-          : 'Logo sudut kiri atas berhasil diunggah ke ImgBB dan disimpan ke pengaturan tampilan!'
+          ? 'Gambar background berhasil diunggah ke ImgBB dan disinkronkan ke semua perangkat!'
+          : 'Logo sudut kiri atas berhasil diunggah ke ImgBB dan disinkronkan ke semua perangkat!'
       );
     } catch (err) {
       const message =
@@ -142,7 +160,40 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       setUploadErrors((prev) => ({ ...prev, [field]: message }));
     } finally {
       setUploadingField((prev) => ({ ...prev, [field]: false }));
+      setLocalPreview((prev) => ({ ...prev, [field]: null }));
+      URL.revokeObjectURL(previewObjectUrl);
       e.target.value = '';
+    }
+  };
+
+  const handleApplyManualUrl = async (field: 'backgroundUrl' | 'logoUrl') => {
+    const raw = manualUrlInput[field].trim();
+    setUploadErrors((prev) => ({ ...prev, [field]: null }));
+    if (!isSafeHttpsImageUrl(raw)) {
+      setUploadErrors((prev) => ({
+        ...prev,
+        [field]: 'URL gambar harus menggunakan format https:// yang valid.',
+      }));
+      return;
+    }
+    setUploadingField((prev) => ({ ...prev, [field]: true }));
+    try {
+      await onUpdateBranding({
+        ...state.branding,
+        [field]: raw,
+      });
+      setManualUrlInput((prev) => ({ ...prev, [field]: '' }));
+      flashNotice(
+        field === 'backgroundUrl'
+          ? 'URL background berhasil diterapkan dan disinkronkan ke Firestore!'
+          : 'URL logo berhasil diterapkan dan disinkronkan ke Firestore!'
+      );
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Gagal menyimpan URL gambar ke Firestore.';
+      setUploadErrors((prev) => ({ ...prev, [field]: message }));
+    } finally {
+      setUploadingField((prev) => ({ ...prev, [field]: false }));
     }
   };
 
@@ -330,14 +381,23 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </h2>
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
+                setUploadErrors((prev) => ({ ...prev, backgroundUrl: null }));
                 const def = buildDefaultBranding();
-                onUpdateBranding({
-                  ...state.branding,
-                  backgroundUrl: def.backgroundUrl,
-                  backgroundOpacity: def.backgroundOpacity,
-                });
-                flashNotice('Background dikembalikan ke bawaan.');
+                try {
+                  await onUpdateBranding({
+                    ...state.branding,
+                    backgroundUrl: def.backgroundUrl,
+                    backgroundOpacity: def.backgroundOpacity,
+                  });
+                  flashNotice('Background dikembalikan ke bawaan.');
+                } catch (err) {
+                  setUploadErrors((prev) => ({
+                    ...prev,
+                    backgroundUrl:
+                      err instanceof Error ? err.message : 'Gagal mereset background.',
+                  }));
+                }
               }}
               className="text-[11px] text-amber-300 hover:text-amber-200 inline-flex items-center gap-1"
             >
@@ -346,10 +406,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-start gap-4">
             <div className="relative w-28 h-20 rounded-xl overflow-hidden border border-amber-400/50 bg-[#050811] shrink-0">
-              <img
-                src={state.branding.backgroundUrl}
+              <ResilientImage
+                src={localPreview.backgroundUrl ?? state.branding.backgroundUrl}
+                fallbackSrc={ASSET_PATHS.background}
                 alt="Pratinjau Background"
                 style={{ opacity: state.branding.backgroundOpacity }}
                 className="w-full h-full object-cover"
@@ -361,7 +422,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </div>
               )}
             </div>
-            <div className="flex-1 space-y-2.5">
+            <div className="flex-1 space-y-2.5 min-w-0">
               <label
                 className={`inline-flex items-center gap-2 h-9 px-3.5 rounded-lg border border-amber-400/60 bg-[#0F1C36] text-amber-200 text-xs font-bold transition-colors ${
                   uploadingField.backgroundUrl
@@ -389,6 +450,26 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 />
               </label>
 
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="url"
+                  value={manualUrlInput.backgroundUrl}
+                  onChange={(e) =>
+                    setManualUrlInput((prev) => ({ ...prev, backgroundUrl: e.target.value }))
+                  }
+                  placeholder="Atau tempel URL gambar https://..."
+                  className="flex-1 min-w-0 h-8 rounded-lg bg-[#091224] border border-slate-700 px-2.5 text-[11px] text-white placeholder:text-slate-500"
+                />
+                <button
+                  type="button"
+                  disabled={uploadingField.backgroundUrl || !manualUrlInput.backgroundUrl.trim()}
+                  onClick={() => void handleApplyManualUrl('backgroundUrl')}
+                  className="h-8 px-2.5 rounded-lg border border-amber-400/50 bg-[#132240] hover:bg-[#1D325E] text-amber-200 text-[11px] font-bold disabled:opacity-45 shrink-0"
+                >
+                  Terapkan
+                </button>
+              </div>
+
               {uploadErrors.backgroundUrl && (
                 <p
                   role="alert"
@@ -411,7 +492,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   max={100}
                   value={Math.round(state.branding.backgroundOpacity * 100)}
                   onChange={(e) =>
-                    onUpdateBranding({
+                    void onUpdateBranding({
                       ...state.branding,
                       backgroundOpacity: Number(e.target.value) / 100,
                     })
@@ -433,14 +514,22 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </h2>
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
+                setUploadErrors((prev) => ({ ...prev, logoUrl: null }));
                 const def = buildDefaultBranding();
-                onUpdateBranding({
-                  ...state.branding,
-                  logoUrl: def.logoUrl,
-                  logoOpacity: def.logoOpacity,
-                });
-                flashNotice('Logo dikembalikan ke bawaan NNC Arena.');
+                try {
+                  await onUpdateBranding({
+                    ...state.branding,
+                    logoUrl: def.logoUrl,
+                    logoOpacity: def.logoOpacity,
+                  });
+                  flashNotice('Logo dikembalikan ke bawaan NNC Arena.');
+                } catch (err) {
+                  setUploadErrors((prev) => ({
+                    ...prev,
+                    logoUrl: err instanceof Error ? err.message : 'Gagal mereset logo.',
+                  }));
+                }
               }}
               className="text-[11px] text-amber-300 hover:text-amber-200 inline-flex items-center gap-1"
             >
@@ -449,10 +538,11 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex items-start gap-4">
             <div className="relative w-28 h-20 rounded-xl overflow-hidden border border-amber-400/50 bg-[#050811] flex items-center justify-center p-2 shrink-0">
-              <img
-                src={state.branding.logoUrl}
+              <ResilientImage
+                src={localPreview.logoUrl ?? state.branding.logoUrl}
+                fallbackSrc={ASSET_PATHS.logo}
                 alt="Pratinjau Logo"
                 style={{ opacity: state.branding.logoOpacity }}
                 className="max-h-full max-w-full object-contain"
@@ -464,7 +554,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </div>
               )}
             </div>
-            <div className="flex-1 space-y-2.5">
+            <div className="flex-1 space-y-2.5 min-w-0">
               <label
                 className={`inline-flex items-center gap-2 h-9 px-3.5 rounded-lg border border-amber-400/60 bg-[#0F1C36] text-amber-200 text-xs font-bold transition-colors ${
                   uploadingField.logoUrl
@@ -492,6 +582,26 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 />
               </label>
 
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="url"
+                  value={manualUrlInput.logoUrl}
+                  onChange={(e) =>
+                    setManualUrlInput((prev) => ({ ...prev, logoUrl: e.target.value }))
+                  }
+                  placeholder="Atau tempel URL logo https://..."
+                  className="flex-1 min-w-0 h-8 rounded-lg bg-[#091224] border border-slate-700 px-2.5 text-[11px] text-white placeholder:text-slate-500"
+                />
+                <button
+                  type="button"
+                  disabled={uploadingField.logoUrl || !manualUrlInput.logoUrl.trim()}
+                  onClick={() => void handleApplyManualUrl('logoUrl')}
+                  className="h-8 px-2.5 rounded-lg border border-amber-400/50 bg-[#132240] hover:bg-[#1D325E] text-amber-200 text-[11px] font-bold disabled:opacity-45 shrink-0"
+                >
+                  Terapkan
+                </button>
+              </div>
+
               {uploadErrors.logoUrl && (
                 <p
                   role="alert"
@@ -514,7 +624,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                   max={100}
                   value={Math.round(state.branding.logoOpacity * 100)}
                   onChange={(e) =>
-                    onUpdateBranding({
+                    void onUpdateBranding({
                       ...state.branding,
                       logoOpacity: Number(e.target.value) / 100,
                     })
@@ -693,10 +803,9 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               >
                 <div className="flex items-center gap-2.5 min-w-0">
                   {slot.imageUrl && (
-                    <img
+                    <ResilientImage
                       src={slot.imageUrl}
                       alt={slot.title}
-                      referrerPolicy="no-referrer"
                       className="w-12 h-12 rounded-lg object-cover border border-amber-400/40 shrink-0"
                     />
                   )}
