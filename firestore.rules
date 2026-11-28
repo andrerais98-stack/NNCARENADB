@@ -125,15 +125,18 @@ service cloud.firestore {
     }
 
     function isValidPublicRegistration(data) {
-      return data.keys().hasAll(['name', 'whatsapp', 'status', 'expiresAtMs', 'createdAt'])
-        && data.keys().hasOnly(['name', 'whatsapp', 'tournamentId', 'proofUrl', 'status', 'expiresAtMs', 'createdAt'])
+      return data.keys().hasAll(['name', 'whatsapp', 'status', 'expiresAtMs'])
+        && data.keys().hasOnly(['name', 'team', 'whatsapp', 'tournamentId', 'proofUrl', 'status', 'registeredAtMs', 'expiresAtMs', 'createdAt', 'updatedAt'])
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && (!('team' in data) || (data.team is string && data.team.size() <= 60))
         && data.whatsapp is string && data.whatsapp.size() >= 8 && data.whatsapp.size() <= 24 && data.whatsapp.matches('^[0-9+\\-\\s]+$')
         && (!('tournamentId' in data) || isValidId(data.tournamentId))
         && (!('proofUrl' in data) || (data.proofUrl is string && data.proofUrl.size() >= 10 && data.proofUrl.size() <= 2048 && data.proofUrl.matches('^https://.+')))
         && data.status in ['pending', 'approved', 'rejected', 'expired']
+        && (!('registeredAtMs' in data) || (data.registeredAtMs is int && data.registeredAtMs >= 0))
         && data.expiresAtMs is int && data.expiresAtMs > 0
-        && data.createdAt is timestamp;
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
     function isValidAppBrandingSettings(data) {
@@ -291,9 +294,10 @@ service cloud.firestore {
       allow update: if isVerifiedUser()
         && isValidId(regId)
         && isValidPublicRegistration(incoming())
-        && incoming().createdAt == existing().createdAt
+        && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+        && incoming().updatedAt == request.time
         && isActiveAdmin()
-        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'whatsapp', 'proofUrl', 'status', 'expiresAtMs']);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'team', 'whatsapp', 'tournamentId', 'proofUrl', 'status', 'expiresAtMs', 'updatedAt']);
 
       allow delete: if isValidId(regId) && isActiveAdmin();
     }

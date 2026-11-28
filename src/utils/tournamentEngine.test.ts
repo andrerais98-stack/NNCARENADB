@@ -338,3 +338,69 @@ test('deleteTournamentFromStore deletes tournament, switches active ID when need
   assert.equal(afterAttemptLast.tournaments.length, 1);
   assert.equal(afterAttemptLast.activeTournamentId, 'season_2');
 });
+
+test('mergePublicRegistrationsForAdmin shows all tournamentIds (e.g. season_1) with pending first and upsertApprovedParticipantInRoster promotes to roster', async () => {
+  const engine = await import('./tournamentEngine.ts');
+  const roster = [
+    {
+      id: 'p-1',
+      name: 'Ricky (NNC)',
+      team: 'NNC',
+      whatsapp: '08120000001',
+      status: 'approved' as const,
+      registeredAtMs: 1000,
+      expiresAtMs: 9000,
+    },
+  ];
+  const cloudRegs = [
+    {
+      id: 'reg-cross-device',
+      name: 'Budi (BMT)',
+      team: 'BMT',
+      whatsapp: '08139999888',
+      status: 'pending' as const,
+      tournamentId: 'season_1',
+      proofUrl: 'https://i.ibb.co/demo/proof.png',
+      registeredAtMs: 2000,
+      expiresAtMs: 99000,
+      source: 'public_registration' as const,
+    },
+    {
+      id: 'reg-other-trn',
+      name: 'Sinta (KMC)',
+      team: 'KMC',
+      whatsapp: '08137777666',
+      status: 'pending' as const,
+      tournamentId: 'turnamen-khusus-99',
+      registeredAtMs: 3000,
+      expiresAtMs: 99000,
+      source: 'public_registration' as const,
+    },
+  ];
+
+  const merged = engine.mergePublicRegistrationsForAdmin(roster, cloudRegs);
+  assert.equal(merged.length, 3);
+  // Pending entries come first, sorted newest-first
+  assert.equal(merged[0].id, 'reg-other-trn');
+  assert.equal(merged[1].id, 'reg-cross-device');
+  assert.equal(merged[1].tournamentId, 'season_1');
+
+  assert.equal(
+    engine.resolveTournamentLabel('season_1', [
+      { id: 'season_1', name: 'Turnamen Kartu Song — Season 1' },
+    ]),
+    'Turnamen Kartu Song — Season 1'
+  );
+  assert.equal(
+    engine.resolveTournamentLabel('turnamen-khusus-99', [
+      { id: 'season_1', name: 'Turnamen Kartu Song — Season 1' },
+    ]),
+    'turnamen-khusus-99'
+  );
+
+  const promotedRoster = engine.upsertApprovedParticipantInRoster(roster, merged[1]);
+  assert.equal(promotedRoster.length, 2);
+  assert.equal(promotedRoster[0].id, 'reg-cross-device');
+  assert.equal(promotedRoster[0].status, 'approved');
+});
+

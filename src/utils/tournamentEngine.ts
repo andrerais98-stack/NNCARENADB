@@ -1092,3 +1092,96 @@ export function deleteTournamentFromStore(
     tournaments: remaining,
   };
 }
+
+/**
+ * Merges ALL real-time Firestore `public_registrations` documents (regardless of tournamentId)
+ * with the active tournament's participants for the Admin verification queue.
+ * Pending registrations always appear first, sorted newest-first.
+ */
+export function mergePublicRegistrationsForAdmin(
+  rosterParticipants: Participant[],
+  cloudRegistrations: Participant[]
+): Participant[] {
+  const byId = new Map<string, Participant>();
+
+  for (const p of rosterParticipants) {
+    byId.set(p.id, p);
+  }
+
+  for (const reg of cloudRegistrations) {
+    const existing = byId.get(reg.id);
+    if (existing) {
+      byId.set(reg.id, {
+        ...existing,
+        ...reg,
+        proofUrl: reg.proofUrl ?? existing.proofUrl,
+        tournamentId: reg.tournamentId ?? existing.tournamentId,
+        source: 'public_registration',
+      });
+    } else {
+      byId.set(reg.id, {
+        ...reg,
+        source: 'public_registration',
+      });
+    }
+  }
+
+  const statusOrder: Record<Participant['status'], number> = {
+    pending: 0,
+    approved: 1,
+    rejected: 2,
+    expired: 3,
+  };
+
+  return Array.from(byId.values()).sort((a, b) => {
+    const diff = statusOrder[a.status] - statusOrder[b.status];
+    if (diff !== 0) return diff;
+    return b.registeredAtMs - a.registeredAtMs;
+  });
+}
+
+/**
+ * Promotes an approved registrant (even from a cross-device or different tournamentId
+ * public_registrations document) into the active tournament's REGISTER ROSTER without duplicates.
+ */
+export function upsertApprovedParticipantInRoster(
+  rosterParticipants: Participant[],
+  approvedParticipant: Participant
+): Participant[] {
+  const normalized: Participant = {
+    ...approvedParticipant,
+    status: 'approved',
+    waGroupInvited: true,
+  };
+
+  const exists = rosterParticipants.some((p) => p.id === normalized.id);
+  if (exists) {
+    return rosterParticipants.map((p) => (p.id === normalized.id ? normalized : p));
+  }
+  return [normalized, ...rosterParticipants];
+}
+
+/**
+ * Resolves a human-readable tournament label for any tournamentId (including legacy IDs like `season_1`).
+ */
+export function resolveTournamentLabel(
+  tournamentId: string | undefined,
+  tournaments: Array<{ id: string; name: string }>,
+  activeTournamentName?: string
+): string {
+  const raw = tournamentId?.trim();
+  if (!raw) {
+    return activeTournamentName ?? 'Turnamen Aktif';
+  }
+  const exact = tournaments.find((t) => t.id === raw);
+  if (exact) {
+    return exact.name;
+  }
+  const normalizedRaw = raw.toLowerCase().replace(/_/g, '-');
+  const fuzzy = tournaments.find((t) => t.id.toLowerCase().replace(/_/g, '-') === normalizedRaw);
+  if (fuzzy) {
+    return `${fuzzy.name} (${raw})`;
+  }
+  return raw;
+}
+

@@ -58,6 +58,7 @@ import {
   rollTablesAntiSameTeam,
   simpleSyncHash,
   updateTournamentItem,
+  upsertApprovedParticipantInRoster,
 } from './utils/tournamentEngine';
 import { isSafeHttpsImageUrl } from './utils/imgbbUpload';
 import { AccessGate } from './components/AccessGate';
@@ -73,8 +74,6 @@ import { TournamentCreatePage } from './components/TournamentCreatePage';
 
 const ROLE_STORAGE_KEY = 'tk_selected_role';
 const LOCAL_ADMIN_SESSION_KEY = 'tk_local_admin_session_v1';
-const LEGACY_STATE_STORAGE_KEY = 'nnc_kartu_song_state_v1';
-const STORE_STORAGE_KEY = 'nnc_kartu_song_store_v2';
 
 function getInitialRole(): AdminRole {
   try {
@@ -97,38 +96,6 @@ function getQueryParam(key: string): string | null {
 }
 
 function loadInitialStore(): MultiTournamentStore {
-  try {
-    const rawStore = window.localStorage.getItem(STORE_STORAGE_KEY);
-    if (rawStore) {
-      const parsed = JSON.parse(rawStore) as MultiTournamentStore;
-      if (
-        parsed &&
-        Array.isArray(parsed.tournaments) &&
-        parsed.tournaments.length > 0 &&
-        parsed.tournaments.every((t) => t && t.id && t.state && Array.isArray(t.state.participants))
-      ) {
-        const hasActive = parsed.tournaments.some((t) => t.id === parsed.activeTournamentId);
-        return {
-          activeTournamentId: hasActive ? parsed.activeTournamentId : parsed.tournaments[0].id,
-          tournaments: parsed.tournaments,
-        };
-      }
-    }
-
-    const legacyRaw = window.localStorage.getItem(LEGACY_STATE_STORAGE_KEY);
-    if (legacyRaw) {
-      const legacyParsed = JSON.parse(legacyRaw) as KartuSongState;
-      if (
-        legacyParsed &&
-        Array.isArray(legacyParsed.participants) &&
-        Array.isArray(legacyParsed.rounds)
-      ) {
-        return buildInitialMultiTournamentStore(Date.now(), legacyParsed);
-      }
-    }
-  } catch {
-    // Fallback to seeded initial multi-tournament store
-  }
   return buildInitialMultiTournamentStore();
 }
 
@@ -180,7 +147,8 @@ export default function App() {
   const brandingSyncTimerRef = useRef<number | null>(null);
   const [orientationMode, setOrientationMode] = useState<ScreenOrientationMode>('auto');
   const [store, setStore] = useState<MultiTournamentStore>(loadInitialStore);
-  const [cloudStatus, setCloudStatus] = useState<string>('Sinkronisasi lokal aktif');
+  const [cloudPublicRegistrations, setCloudPublicRegistrations] = useState<Participant[]>([]);
+  const [cloudStatus, setCloudStatus] = useState<string>('Sinkronisasi Cloud Firestore aktif');
 
   const activeTournament: TournamentItem =
     store.tournaments.find((t) => t.id === store.activeTournamentId) ?? store.tournaments[0];
@@ -207,15 +175,6 @@ export default function App() {
     },
     []
   );
-
-  // Persist multi-tournament store locally on every update
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(STORE_STORAGE_KEY, JSON.stringify(store));
-    } catch {
-      // Ignore quota errors (e.g., very large custom uploaded images)
-    }
-  }, [store]);
 
   // Automatic 24-hour payment deadline cancellation check across all tournaments
   useEffect(() => {
@@ -353,86 +312,83 @@ export default function App() {
     return () => unsubscribe();
   }, [previewActive]);
 
-  // Subscribe to Firestore /public_registrations for Bootstrapped Super Admins to pull public ImgBB proofs
+  // Subscribe to ALL Firestore /public_registrations in real time without strict tournamentId filtering
   useEffect(() => {
-    if (previewActive || !authReady || !auth.currentUser) return;
+    if (previewActive || !authReady || !auth.currentUser) {
+      setCloudPublicRegistrations([]);
+      return;
+    }
     const fbUser = auth.currentUser;
     const isBootSuper = isBootstrappedSuperAdminEmail(
       (fbUser.email ?? '').toLowerCase(),
       fbUser.emailVerified
     );
-    if (!isBootSuper) return;
+    if (!isBootSuper) {
+      setCloudPublicRegistrations([]);
+      return;
+    }
 
     const unsubscribe = onSnapshot(
       collection(db, 'public_registrations'),
       (snapshot) => {
-        if (snapshot.empty) return;
-        setStore((prevStore) => {
-          let mutated = false;
-          const nextTournaments = prevStore.tournaments.map((trn) => {
-            const existingById = new Map(trn.state.participants.map((p) => [p.id, p]));
-            const additions: Participant[] = [];
+        const mapped: Participant[] = [];
+        snapshot.docs.forEach((docSnap) => {
+          const d = docSnap.data();
+          if (typeof d.name !== 'string' || typeof d.whatsapp !== 'string') return;
+          const parsed = extractTeamFromName(d.name);
+          const team =
+            typeof d.team === 'string' && d.team.trim().length > 0
+              ? d.team.trim()
+              : parsed.team;
+          const remoteProof = isSafeHttpsImageUrl(d.proofUrl) ? d.proofUrl : undefined;
+          const rawTournamentId =
+            typeof d.tournamentId === 'string' && d.tournamentId.trim().length > 0
+              ? d.tournamentId.trim()
+              : undefined;
+          const expiresAtMs =
+            typeof d.expiresAtMs === 'number' && Number.isFinite(d.expiresAtMs)
+              ? d.expiresAtMs
+              : Date.now() + PAYMENT_DURATION_MS;
+          const createdAtMillis =
+            d.createdAt && typeof d.createdAt.toMillis === 'function'
+              ? (d.createdAt.toMillis() as number)
+              : undefined;
+          const registeredAtMs =
+            createdAtMillis ??
+            (typeof d.registeredAtMs === 'number' && Number.isFinite(d.registeredAtMs)
+              ? d.registeredAtMs
+              : Math.max(0, expiresAtMs - PAYMENT_DURATION_MS));
+          const status: Participant['status'] =
+            d.status === 'approved' ||
+            d.status === 'rejected' ||
+            d.status === 'expired'
+              ? d.status
+              : 'pending';
 
-            snapshot.docs.forEach((docSnap) => {
-              const d = docSnap.data();
-              const targetId =
-                typeof d.tournamentId === 'string' && d.tournamentId.length > 0
-                  ? d.tournamentId
-                  : prevStore.activeTournamentId;
-              if (targetId !== trn.id) return;
-              if (typeof d.name !== 'string' || typeof d.whatsapp !== 'string') return;
-
-              const remoteProof = isSafeHttpsImageUrl(d.proofUrl) ? d.proofUrl : undefined;
-              const existing = existingById.get(docSnap.id);
-              if (existing) {
-                if (remoteProof && existing.proofUrl !== remoteProof) {
-                  existingById.set(docSnap.id, { ...existing, proofUrl: remoteProof });
-                  mutated = true;
-                }
-                return;
-              }
-
-              const parsed = extractTeamFromName(d.name);
-              additions.push({
-                id: docSnap.id,
-                name: parsed.fullName,
-                team: parsed.team,
-                whatsapp: d.whatsapp,
-                status:
-                  d.status === 'approved' ||
-                  d.status === 'rejected' ||
-                  d.status === 'expired'
-                    ? d.status
-                    : 'pending',
-                proofUrl: remoteProof,
-                registeredAtMs:
-                  typeof d.expiresAtMs === 'number'
-                    ? Math.max(0, d.expiresAtMs - PAYMENT_DURATION_MS)
-                    : Date.now(),
-                expiresAtMs:
-                  typeof d.expiresAtMs === 'number'
-                    ? d.expiresAtMs
-                    : Date.now() + PAYMENT_DURATION_MS,
-                waGroupInvited: d.status === 'approved',
-              });
-              mutated = true;
-            });
-
-            if (additions.length === 0 && !mutated) return trn;
-            return {
-              ...trn,
-              state: {
-                ...trn.state,
-                participants: [...additions, ...Array.from(existingById.values())],
-              },
-            };
+          mapped.push({
+            id: docSnap.id,
+            name: parsed.fullName,
+            team,
+            whatsapp: d.whatsapp,
+            status,
+            proofUrl: remoteProof,
+            tournamentId: rawTournamentId,
+            source: 'public_registration',
+            registeredAtMs,
+            expiresAtMs,
+            waGroupInvited: status === 'approved',
           });
-
-          return mutated ? { ...prevStore, tournaments: nextTournaments } : prevStore;
         });
+
+        mapped.sort((a, b) => b.registeredAtMs - a.registeredAtMs);
+        setCloudPublicRegistrations(mapped);
       },
-      () => {
-        // Ignore if user lacks list permission
+      (error) => {
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'public_registrations');
+        } catch {
+          // Keep current state if listener fails
+        }
       }
     );
 
@@ -810,16 +766,19 @@ export default function App() {
 
   // ==================== TOURNAMENT STATE HANDLERS ====================
 
-  const handlePublicRegister = (input: {
+  const handlePublicRegister = async (input: {
     name: string;
     whatsapp: string;
     proofUrl?: string;
-  }): Participant => {
+    tournamentId?: string;
+  }): Promise<Participant> => {
     const now = Date.now();
     const parsed = extractTeamFromName(input.name);
     const safeProofUrl = isSafeHttpsImageUrl(input.proofUrl)
       ? input.proofUrl.slice(0, 2048)
       : undefined;
+    const targetTournamentId =
+      input.tournamentId?.trim() || activeTournament.id;
 
     const created: Participant = {
       id: `reg-${now}-${Math.floor(Math.random() * 1000)}`,
@@ -828,58 +787,73 @@ export default function App() {
       whatsapp: input.whatsapp,
       status: 'pending',
       proofUrl: safeProofUrl,
+      tournamentId: targetTournamentId,
+      source: 'public_registration',
       registeredAtMs: now,
       expiresAtMs: now + PAYMENT_DURATION_MS,
       waGroupInvited: false,
     };
 
-    const nextTournament: TournamentItem = {
-      ...activeTournament,
-      state: {
-        ...activeTournament.state,
-        participants: [created, ...activeTournament.state.participants],
-      },
+    if (previewActive) {
+      setCloudPublicRegistrations((prev) => [created, ...prev]);
+      return created;
+    }
+
+    // Write directly to Cloud Firestore /public_registrations (no localStorage dependency)
+    const regPayload: Record<string, unknown> = {
+      name: created.name.slice(0, 80),
+      team: created.team.slice(0, 60),
+      whatsapp: created.whatsapp.slice(0, 24),
+      tournamentId: targetTournamentId,
+      status: 'pending',
+      registeredAtMs: created.registeredAtMs,
+      expiresAtMs: created.expiresAtMs,
+      createdAt: serverTimestamp(),
     };
+    if (safeProofUrl) {
+      regPayload.proofUrl = safeProofUrl;
+    }
 
-    setState((prev) => ({
-      ...prev,
-      participants: [created, ...prev.participants],
-    }));
-
-    // Persist public registration + permanent ImgBB proofUrl to Firestore /public_registrations
-    if (!previewActive) {
-      const regPayload: Record<string, unknown> = {
-        name: created.name.slice(0, 80),
-        whatsapp: created.whatsapp.slice(0, 24),
-        tournamentId: activeTournament.id,
-        status: 'pending',
-        expiresAtMs: created.expiresAtMs,
-        createdAt: serverTimestamp(),
-      };
-      if (safeProofUrl) {
-        regPayload.proofUrl = safeProofUrl;
-      }
-
-      void setDoc(doc(db, 'public_registrations', created.id), regPayload).catch((error) => {
-        try {
-          handleFirestoreError(
-            error,
-            OperationType.CREATE,
-            `public_registrations/${created.id}`
-          );
-        } catch {
-          // Keep local registration intact if offline
-        }
-      });
-
-      // If an authenticated admin submitted from preview mode, also update app_state in Firestore
-      if (auth.currentUser && auth.currentUser.emailVerified) {
-        void syncStateToCloud(nextTournament).catch(() => {});
-      }
+    try {
+      await setDoc(doc(db, 'public_registrations', created.id), regPayload);
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.CREATE,
+        `public_registrations/${created.id}`
+      );
     }
 
     return created;
   };
+
+  const persistActiveTournamentRoster = useCallback(
+    async (
+      nextParticipants: Participant[],
+      nextRounds?: KartuSongState['rounds']
+    ) => {
+      const nextTournament: TournamentItem = {
+        ...activeTournament,
+        updatedAtMs: Date.now(),
+        state: {
+          ...activeTournament.state,
+          participants: nextParticipants,
+          rounds: nextRounds ?? activeTournament.state.rounds,
+        },
+      };
+
+      setState((prev) => ({
+        ...prev,
+        participants: nextParticipants,
+        rounds: nextRounds ?? prev.rounds,
+      }));
+
+      if (!previewActive && auth.currentUser && auth.currentUser.emailVerified) {
+        await syncStateToCloud(nextTournament);
+      }
+    },
+    [activeTournament, previewActive, setState, syncStateToCloud]
+  );
 
   const handleAdminAddManual = (input: { name: string; whatsapp: string }) => {
     const now = Date.now();
@@ -890,32 +864,92 @@ export default function App() {
       team: parsed.team,
       whatsapp: input.whatsapp,
       status: 'approved',
+      tournamentId: activeTournament.id,
+      source: 'roster',
       registeredAtMs: now,
       expiresAtMs: now + PAYMENT_DURATION_MS,
       waGroupInvited: true,
     };
-    setState((prev) => ({
-      ...prev,
-      participants: [created, ...prev.participants],
-    }));
+    const nextParticipants = [created, ...activeTournament.state.participants];
+    void persistActiveTournamentRoster(nextParticipants).catch(() => {});
   };
 
-  const handleApproveParticipant = (id: string) => {
-    setState((prev) => ({
-      ...prev,
-      participants: prev.participants.map((p) =>
-        p.id === id ? { ...p, status: 'approved' as const, waGroupInvited: true } : p
-      ),
-    }));
+  const handleApproveParticipant = async (participant: Participant) => {
+    const isFromPublicCollection =
+      participant.source === 'public_registration' ||
+      cloudPublicRegistrations.some((r) => r.id === participant.id);
+
+    // 1. Update status to 'approved' in Firestore /public_registrations/{id}
+    if (!previewActive && isFromPublicCollection && auth.currentUser && auth.currentUser.emailVerified) {
+      try {
+        await updateDoc(doc(db, 'public_registrations', participant.id), {
+          status: 'approved',
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(
+          error,
+          OperationType.UPDATE,
+          `public_registrations/${participant.id}`
+        );
+      }
+    } else if (previewActive && isFromPublicCollection) {
+      setCloudPublicRegistrations((prev) =>
+        prev.map((r) =>
+          r.id === participant.id
+            ? { ...r, status: 'approved' as const, waGroupInvited: true }
+            : r
+        )
+      );
+    }
+
+    // 2. Immediately promote to active tournament's REGISTER ROSTER and sync to Firestore /app_state/{id}
+    const nextParticipants = upsertApprovedParticipantInRoster(
+      activeTournament.state.participants,
+      {
+        ...participant,
+        tournamentId: participant.tournamentId ?? activeTournament.id,
+      }
+    );
+
+    await persistActiveTournamentRoster(nextParticipants);
   };
 
-  const handleRejectParticipant = (id: string) => {
-    setState((prev) => ({
-      ...prev,
-      participants: prev.participants.map((p) =>
-        p.id === id ? { ...p, status: 'rejected' as const } : p
-      ),
-    }));
+  const handleRejectParticipant = async (participant: Participant) => {
+    const isFromPublicCollection =
+      participant.source === 'public_registration' ||
+      cloudPublicRegistrations.some((r) => r.id === participant.id);
+
+    if (!previewActive && isFromPublicCollection && auth.currentUser && auth.currentUser.emailVerified) {
+      try {
+        await updateDoc(doc(db, 'public_registrations', participant.id), {
+          status: 'rejected',
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(
+          error,
+          OperationType.UPDATE,
+          `public_registrations/${participant.id}`
+        );
+      }
+    } else if (previewActive && isFromPublicCollection) {
+      setCloudPublicRegistrations((prev) =>
+        prev.map((r) =>
+          r.id === participant.id ? { ...r, status: 'rejected' as const } : r
+        )
+      );
+    }
+
+    const existsInRoster = activeTournament.state.participants.some(
+      (p) => p.id === participant.id
+    );
+    if (existsInRoster) {
+      const nextParticipants = activeTournament.state.participants.map((p) =>
+        p.id === participant.id ? { ...p, status: 'rejected' as const } : p
+      );
+      await persistActiveTournamentRoster(nextParticipants);
+    }
   };
 
   const handleUpdateParticipant = (
@@ -923,39 +957,53 @@ export default function App() {
     patch: { name: string; whatsapp: string }
   ) => {
     const parsed = extractTeamFromName(patch.name);
-    setState((prev) => ({
-      ...prev,
-      participants: prev.participants.map((p) =>
-        p.id === id
-          ? { ...p, name: parsed.fullName, team: parsed.team, whatsapp: patch.whatsapp }
-          : p
-      ),
-      rounds: prev.rounds.map((r) => ({
-        ...r,
-        tables: r.tables.map((t) => ({
-          ...t,
-          slots: t.slots.map((s) =>
-            s.participantId === id
-              ? { ...s, name: parsed.fullName, team: parsed.team }
-              : s
-          ),
-        })),
+    const isFromPublicCollection = cloudPublicRegistrations.some((r) => r.id === id);
+
+    if (!previewActive && isFromPublicCollection && auth.currentUser && auth.currentUser.emailVerified) {
+      void updateDoc(doc(db, 'public_registrations', id), {
+        name: parsed.fullName.slice(0, 80),
+        team: parsed.team.slice(0, 60),
+        whatsapp: patch.whatsapp.slice(0, 24),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+
+    const nextParticipants = activeTournament.state.participants.map((p) =>
+      p.id === id
+        ? { ...p, name: parsed.fullName, team: parsed.team, whatsapp: patch.whatsapp }
+        : p
+    );
+    const nextRounds = activeTournament.state.rounds.map((r) => ({
+      ...r,
+      tables: r.tables.map((t) => ({
+        ...t,
+        slots: t.slots.map((s) =>
+          s.participantId === id
+            ? { ...s, name: parsed.fullName, team: parsed.team }
+            : s
+        ),
       })),
     }));
+
+    void persistActiveTournamentRoster(nextParticipants, nextRounds).catch(() => {});
   };
 
   const handleDeleteParticipant = (id: string) => {
-    setState((prev) => ({
-      ...prev,
-      participants: prev.participants.filter((p) => p.id !== id),
-    }));
+    const isFromPublicCollection = cloudPublicRegistrations.some((r) => r.id === id);
+
+    if (!previewActive && isFromPublicCollection && auth.currentUser && auth.currentUser.emailVerified) {
+      void deleteDoc(doc(db, 'public_registrations', id)).catch(() => {});
+    } else if (previewActive && isFromPublicCollection) {
+      setCloudPublicRegistrations((prev) => prev.filter((r) => r.id !== id));
+    }
+
+    const nextParticipants = activeTournament.state.participants.filter((p) => p.id !== id);
+    void persistActiveTournamentRoster(nextParticipants).catch(() => {});
   };
 
   const handleResetDefaultParticipants = () => {
-    setState((prev) => ({
-      ...prev,
-      participants: buildDefaultParticipants(),
-    }));
+    const nextParticipants = buildDefaultParticipants();
+    void persistActiveTournamentRoster(nextParticipants).catch(() => {});
   };
 
   const handleUpdateRegistrationSettings = (patch: {
@@ -1639,6 +1687,10 @@ export default function App() {
       {safeSection === 'registrasi' && (
         <RegistrationPage
           state={state}
+          activeTournamentId={activeTournament.id}
+          activeTournamentName={activeTournament.name}
+          tournaments={store.tournaments.map((t) => ({ id: t.id, name: t.name }))}
+          cloudRegistrations={cloudPublicRegistrations}
           isAdmin={isAdmin}
           onPublicRegister={handlePublicRegister}
           onAdminAddManual={handleAdminAddManual}

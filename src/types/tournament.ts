@@ -26,6 +26,8 @@ export interface Participant {
   whatsapp: string;
   status: ParticipantStatus;
   proofUrl?: string;
+  tournamentId?: string;
+  source?: 'public_registration' | 'roster';
   registeredAtMs: number;
   expiresAtMs: number;
   waGroupInvited?: boolean;

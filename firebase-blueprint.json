@@ -69,14 +69,17 @@
       "type": "object",
       "properties": {
         "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "team": { "type": "string", "maxLength": 60 },
         "whatsapp": { "type": "string", "minLength": 8, "maxLength": 24, "pattern": "^[0-9+\\-\\s]+$" },
         "tournamentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "proofUrl": { "type": "string", "minLength": 10, "maxLength": 2048, "pattern": "^https://.+" },
         "status": { "type": "string", "enum": ["pending", "approved", "rejected", "expired"] },
+        "registeredAtMs": { "type": "integer" },
         "expiresAtMs": { "type": "integer" },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["name", "whatsapp", "status", "expiresAtMs", "createdAt"]
+      "required": ["name", "whatsapp", "status", "expiresAtMs"]
     },
     "AppBrandingSettings": {
       "title": "AppBrandingSettings",

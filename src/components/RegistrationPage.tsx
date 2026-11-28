@@ -28,16 +28,27 @@ import {
   clampMaxPlayers,
   extractTeamFromName,
   formatPaymentCountdown,
+  mergePublicRegistrationsForAdmin,
   PAYMENT_DURATION_MS,
+  resolveTournamentLabel,
 } from '../utils/tournamentEngine';
 
 interface RegistrationPageProps {
   state: KartuSongState;
+  activeTournamentId: string;
+  activeTournamentName: string;
+  tournaments: Array<{ id: string; name: string }>;
+  cloudRegistrations: Participant[];
   isAdmin: boolean;
-  onPublicRegister: (input: { name: string; whatsapp: string; proofUrl?: string }) => Participant;
+  onPublicRegister: (input: {
+    name: string;
+    whatsapp: string;
+    proofUrl?: string;
+    tournamentId: string;
+  }) => Promise<Participant>;
   onAdminAddManual: (input: { name: string; whatsapp: string }) => void;
-  onApproveParticipant: (id: string) => void;
-  onRejectParticipant: (id: string) => void;
+  onApproveParticipant: (participant: Participant) => Promise<void>;
+  onRejectParticipant: (participant: Participant) => Promise<void>;
   onUpdateParticipant: (id: string, patch: { name: string; whatsapp: string }) => void;
   onDeleteParticipant: (id: string) => void;
   onUpdateRegistrationSettings: (patch: {
@@ -52,6 +63,10 @@ const MAX_PLAYER_OPTIONS = Array.from({ length: 200 }, (_, i) => (i + 1) * 5); /
 
 export const RegistrationPage: React.FC<RegistrationPageProps> = ({
   state,
+  activeTournamentId,
+  activeTournamentName,
+  tournaments,
+  cloudRegistrations,
   isAdmin,
   onPublicRegister,
   onAdminAddManual,
@@ -72,6 +87,7 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
   const [pubProofUrl, setPubProofUrl] = useState<string | undefined>(undefined);
   const [pubProofName, setPubProofName] = useState<string>('');
   const [uploadingProof, setUploadingProof] = useState(false);
+  const [submittingPublic, setSubmittingPublic] = useState(false);
   const [proofUploadError, setProofUploadError] = useState<string | null>(null);
   const [pubError, setPubError] = useState<string | null>(null);
   const [recentSubmission, setRecentSubmission] = useState<Participant | null>(null);
@@ -88,6 +104,8 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
   const [editName, setEditName] = useState('');
   const [editWhatsapp, setEditWhatsapp] = useState('');
   const [previewProof, setPreviewProof] = useState<string | null>(null);
+  const [processingId, setProcessingId] = useState<string | null>(null);
+  const [adminActionError, setAdminActionError] = useState<string | null>(null);
   const [lastApprovedInvite, setLastApprovedInvite] = useState<{
     name: string;
     url: string;
@@ -104,17 +122,26 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
     }
   }, [isAdmin]);
 
+  // Unified real-time queue for Admin: includes ALL Firestore public_registrations (any tournamentId)
+  const adminQueueParticipants = useMemo(
+    () => mergePublicRegistrationsForAdmin(state.participants, cloudRegistrations),
+    [state.participants, cloudRegistrations]
+  );
+
   const approvedPlayers = useMemo(
     () => state.participants.filter((p) => p.status === 'approved'),
     [state.participants]
   );
   const pendingPlayers = useMemo(
-    () => state.participants.filter((p) => p.status === 'pending'),
-    [state.participants]
+    () => adminQueueParticipants.filter((p) => p.status === 'pending'),
+    [adminQueueParticipants]
   );
   const rejectedPlayers = useMemo(
-    () => state.participants.filter((p) => p.status === 'rejected' || p.status === 'expired'),
-    [state.participants]
+    () =>
+      adminQueueParticipants.filter(
+        (p) => p.status === 'rejected' || p.status === 'expired'
+      ),
+    [adminQueueParticipants]
   );
 
   const activeBanks = state.bankAccounts.slice(0, Math.max(1, Math.min(5, state.activeBankCount)));
@@ -158,7 +185,7 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
     }
   };
 
-  const handlePublicSubmit = (e: React.FormEvent) => {
+  const handlePublicSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setPubError(null);
 
@@ -182,17 +209,29 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
       return;
     }
 
-    const created = onPublicRegister({
-      name: trimmedName,
-      whatsapp: trimmedWa,
-      proofUrl: pubProofUrl,
-    });
-    setRecentSubmission(created);
-    setPubName('');
-    setPubWhatsapp('');
-    setPubProofUrl(undefined);
-    setPubProofName('');
-    setProofUploadError(null);
+    setSubmittingPublic(true);
+    try {
+      const created = await onPublicRegister({
+        name: trimmedName,
+        whatsapp: trimmedWa,
+        proofUrl: pubProofUrl,
+        tournamentId: activeTournamentId,
+      });
+      setRecentSubmission(created);
+      setPubName('');
+      setPubWhatsapp('');
+      setPubProofUrl(undefined);
+      setPubProofName('');
+      setProofUploadError(null);
+    } catch (err) {
+      setPubError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal mengirim registrasi ke server. Periksa koneksi internet Anda lalu coba lagi.'
+      );
+    } finally {
+      setSubmittingPublic(false);
+    }
   };
 
   const handleManualAdd = (e: React.FormEvent) => {
@@ -205,28 +244,63 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
     window.setTimeout(() => setManualSuccess(null), 3500);
   };
 
-  const handleApproveClick = (p: Participant) => {
-    onApproveParticipant(p.id);
-    if (state.whatsappGroupLink.trim()) {
-      setLastApprovedInvite({
-        name: p.name,
-        url: buildWhatsappGroupInviteUrl(p.whatsapp, state.whatsappGroupLink.trim(), p.name),
-      });
+  const handleApproveClick = async (p: Participant) => {
+    setAdminActionError(null);
+    setProcessingId(p.id);
+    try {
+      await onApproveParticipant(p);
+      if (state.whatsappGroupLink.trim()) {
+        setLastApprovedInvite({
+          name: p.name,
+          url: buildWhatsappGroupInviteUrl(p.whatsapp, state.whatsappGroupLink.trim(), p.name),
+        });
+      }
+    } catch (err) {
+      setAdminActionError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal menyetujui pendaftaran di Firestore. Pastikan Anda login dengan akun Google Admin.'
+      );
+    } finally {
+      setProcessingId(null);
+    }
+  };
+
+  const handleRejectClick = async (p: Participant) => {
+    setAdminActionError(null);
+    setProcessingId(p.id);
+    try {
+      await onRejectParticipant(p);
+    } catch (err) {
+      setAdminActionError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal memperbarui status pendaftaran di Firestore.'
+      );
+    } finally {
+      setProcessingId(null);
     }
   };
 
   const filteredAdminList = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return state.participants.filter((p) => {
+    return adminQueueParticipants.filter((p) => {
       if (statusFilter !== 'all' && p.status !== statusFilter) return false;
       if (!q) return true;
+      const tournamentLabel = resolveTournamentLabel(
+        p.tournamentId,
+        tournaments,
+        activeTournamentName
+      ).toLowerCase();
       return (
         p.name.toLowerCase().includes(q) ||
         p.team.toLowerCase().includes(q) ||
-        p.whatsapp.toLowerCase().includes(q)
+        p.whatsapp.toLowerCase().includes(q) ||
+        (p.tournamentId?.toLowerCase().includes(q) ?? false) ||
+        tournamentLabel.includes(q)
       );
     });
-  }, [state.participants, searchQuery, statusFilter]);
+  }, [adminQueueParticipants, searchQuery, statusFilter, tournaments, activeTournamentName]);
 
   const pageSize = 8;
   const totalPages = Math.max(1, Math.ceil(filteredAdminList.length / pageSize));
@@ -316,12 +390,12 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
             <div className="lg:col-span-7 arena-panel rounded-2xl p-5 flex flex-col justify-between">
               <div>
-                <div className="flex items-center justify-between gap-2 mb-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                   <span className="inline-flex items-center gap-2 px-3 py-1 rounded-md bg-gradient-to-r from-[#7F131E] via-[#A91C28] to-[#7F131E] border border-[#F5C544]/60 text-[11px] font-bold tracking-[0.16em] uppercase text-amber-100">
                     FORMULIR REGISTRASI PEMAIN
                   </span>
                   <span className="text-xs text-amber-300/90 font-semibold">
-                    Batas Bayar: 24 Jam
+                    Turnamen: <strong className="text-white">{activeTournamentName}</strong>
                   </span>
                 </div>
 
@@ -473,13 +547,18 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
 
                   <button
                     type="submit"
-                    disabled={isQuotaFull || uploadingProof}
+                    disabled={isQuotaFull || uploadingProof || submittingPublic}
                     className="gold-cta-button w-full h-12 rounded-xl text-[#0A0E19] font-extrabold text-sm tracking-[0.14em] uppercase inline-flex items-center justify-center gap-2 disabled:opacity-50"
                   >
                     {uploadingProof ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
                         <span>Mengunggah gambar...</span>
+                      </>
+                    ) : submittingPublic ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                        <span>Mengirim registrasi...</span>
                       </>
                     ) : (
                       <>
@@ -650,7 +729,9 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="arena-panel rounded-xl p-3.5">
               <p className="text-[11px] uppercase tracking-wider text-slate-400">Total Daftar</p>
-              <p className="mt-1 text-2xl font-extrabold text-white">{state.participants.length}</p>
+              <p className="mt-1 text-2xl font-extrabold text-white">
+                {adminQueueParticipants.length}
+              </p>
             </div>
             <div className="arena-panel rounded-xl p-3.5">
               <p className="text-[11px] uppercase tracking-wider text-emerald-300">Disetujui</p>
@@ -668,6 +749,23 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
               <p className="mt-1 text-2xl font-extrabold text-red-300">{rejectedPlayers.length}</p>
             </div>
           </div>
+
+          {adminActionError && (
+            <div
+              role="alert"
+              className="rounded-xl border border-red-500/50 bg-red-950/60 px-4 py-2.5 text-xs text-red-200 flex items-center justify-between gap-2"
+            >
+              <span>{adminActionError}</span>
+              <button
+                type="button"
+                onClick={() => setAdminActionError(null)}
+                className="p-1 text-red-200 hover:text-white"
+                aria-label="Tutup error"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
 
           {/* Auto WhatsApp Group Invite Notification after Approval */}
           {lastApprovedInvite && (
@@ -745,6 +843,7 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
                   <tr className="border-b border-amber-400/35 text-amber-200/90 text-[11px] uppercase tracking-wider">
                     <th className="py-2.5 px-2.5 w-10">No</th>
                     <th className="py-2.5 px-2.5">Nama (Team)</th>
+                    <th className="py-2.5 px-2.5">Turnamen</th>
                     <th className="py-2.5 px-2.5">WhatsApp</th>
                     <th className="py-2.5 px-2.5">Bukti</th>
                     <th className="py-2.5 px-2.5">Durasi Bayar</th>
@@ -757,6 +856,12 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
                     const rowNo = (safePage - 1) * pageSize + idx + 1;
                     const countdown = formatPaymentCountdown(p.expiresAtMs, nowMs);
                     const isEditing = editingId === p.id;
+                    const isProcessing = processingId === p.id;
+                    const tournamentLabel = resolveTournamentLabel(
+                      p.tournamentId,
+                      tournaments,
+                      activeTournamentName
+                    );
                     const waUrl = state.whatsappGroupLink
                       ? buildWhatsappGroupInviteUrl(p.whatsapp, state.whatsappGroupLink, p.name)
                       : null;
@@ -775,6 +880,11 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
                           ) : (
                             <span className="font-semibold text-white">{p.name}</span>
                           )}
+                        </td>
+                        <td className="py-2.5 px-2.5">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded bg-[#0F1B33] border border-amber-400/35 text-[11px] font-semibold text-amber-200 max-w-[170px] truncate">
+                            {tournamentLabel}
+                          </span>
                         </td>
                         <td className="py-2.5 px-2.5 font-mono text-slate-300">
                           {isEditing ? (
@@ -861,19 +971,24 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
                                 {p.status !== 'approved' && (
                                   <button
                                     type="button"
-                                    onClick={() => handleApproveClick(p)}
+                                    disabled={isProcessing}
+                                    onClick={() => void handleApproveClick(p)}
                                     title="Setujui Registrasi"
-                                    className="px-2 py-1 rounded bg-emerald-700/90 hover:bg-emerald-600 text-white text-[11px] font-bold"
+                                    className="px-2 py-1 rounded bg-emerald-700/90 hover:bg-emerald-600 text-white text-[11px] font-bold disabled:opacity-50 inline-flex items-center gap-1"
                                   >
-                                    Setuju
+                                    {isProcessing ? (
+                                      <Loader2 className="w-3 h-3 animate-spin" />
+                                    ) : null}
+                                    <span>Setuju</span>
                                   </button>
                                 )}
                                 {p.status !== 'rejected' && (
                                   <button
                                     type="button"
-                                    onClick={() => onRejectParticipant(p.id)}
+                                    disabled={isProcessing}
+                                    onClick={() => void handleRejectClick(p)}
                                     title="Tolak Registrasi"
-                                    className="px-2 py-1 rounded bg-amber-800/80 hover:bg-amber-700 text-amber-100 text-[11px] font-bold"
+                                    className="px-2 py-1 rounded bg-amber-800/80 hover:bg-amber-700 text-amber-100 text-[11px] font-bold disabled:opacity-50"
                                   >
                                     Tolak
                                   </button>
