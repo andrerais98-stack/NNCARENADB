@@ -428,7 +428,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               className="w-full h-10 rounded-lg border border-amber-400/35 bg-[#0E1629]/85 hover:bg-[#15223D] hover:border-amber-300/70 text-amber-200 text-xs font-semibold inline-flex items-center justify-center gap-2 transition-all"
             >
               <Globe className="w-4 h-4 text-[#F5C544]" aria-hidden="true" />
-              <span>Buka Portal Publik (Daftar, Bagan &amp; Livescore)</span>
+              <span>Kembali ke Halaman Home (Portal Publik)</span>
             </button>
           </div>
         </section>

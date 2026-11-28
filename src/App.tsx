@@ -230,7 +230,7 @@ export default function App() {
   const [previewActive, setPreviewActive] = useState<boolean>(
     () => getQueryParam('autostart') === '1'
   );
-  const [publicMode, setPublicMode] = useState<boolean>(() => getQueryParam('public') === '1');
+  const [publicMode, setPublicMode] = useState<boolean>(() => getQueryParam('login') !== '1');
   const [activeSection, setActiveSection] = useState<AppSectionId>(getInitialSection);
   const [selectedLivescoreTable, setSelectedLivescoreTable] = useState<number>(1);
   const [editingTournamentId, setEditingTournamentId] = useState<string | null>(null);
@@ -1107,7 +1107,7 @@ export default function App() {
 
   const handleSignOut = async () => {
     setActiveSection('home');
-    setPublicMode(false);
+    setPublicMode(true);
     if (previewActive) {
       setPreviewActive(false);
       setSession(null);
@@ -2122,7 +2122,7 @@ export default function App() {
 
   // ==================== RENDER ROUTING ====================
 
-  if (!authReady) {
+  if (!authReady && !publicMode) {
     return (
       <div className="min-h-screen bg-[#050811] flex flex-col items-center justify-center gap-3 text-slate-300">
         <Loader2 className="w-7 h-7 animate-spin text-amber-400" aria-hidden="true" />
