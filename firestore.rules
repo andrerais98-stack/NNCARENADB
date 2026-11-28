@@ -1,0 +1,357 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 0: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Global Primitives & Identity Helpers
+    // ---------------------------------------------------------
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Bootstrapped Super Admins verified strictly by email AND email_verified == true
+    function isBootstrappedSuperAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'andrerais90@gmail.com' ||
+        request.auth.token.email == 'andrerais98@gmail.com'
+      );
+    }
+
+    function hasAdminDoc() {
+      return isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function getAdminDoc() {
+      return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data;
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedSuperAdmin() ||
+        (hasAdminDoc() && getAdminDoc().active == true && getAdminDoc().role == 'super_admin');
+    }
+
+    function isActiveAdmin() {
+      return isBootstrappedSuperAdmin() ||
+        (hasAdminDoc() && getAdminDoc().active == true && (getAdminDoc().role == 'admin' || getAdminDoc().role == 'super_admin'));
+    }
+
+    // ---------------------------------------------------------
+    // Validation Blueprints (Synchronized with firebase-blueprint.json)
+    // ---------------------------------------------------------
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'username', 'displayName', 'email', 'requestedRole', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'username', 'displayName', 'email', 'requestedRole', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 40 && data.username.matches('^[a-zA-Z0-9_.-]+$')
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 120
+        && data.requestedRole in ['admin', 'super_admin', 'member']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'username', 'role', 'active', 'grantedBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'username', 'role', 'active', 'grantedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == adminUid
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 120
+        && data.username is string && data.username.size() >= 3 && data.username.size() <= 40 && data.username.matches('^[a-zA-Z0-9_.-]+$')
+        && data.role in ['admin', 'super_admin']
+        && data.active is bool
+        && isValidId(data.grantedBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTournament(data) {
+      return data.keys().hasAll([
+          'name', 'gameType', 'maxPlayers', 'registeredPlayers',
+          'prizePool', 'status', 'scheduledDate', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'gameType', 'maxPlayers', 'registeredPlayers',
+          'prizePool', 'status', 'scheduledDate', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && data.name is string && data.name.size() >= 3 && data.name.size() <= 100
+        && data.gameType in ['Kartu Song', "Texas Hold'em", 'Bridge', 'Remi', 'Capsa Susun', 'Blackjack']
+        && data.maxPlayers is int && data.maxPlayers >= 5 && data.maxPlayers <= 1000
+        && data.registeredPlayers is int && data.registeredPlayers >= 0 && data.registeredPlayers <= data.maxPlayers
+        && data.prizePool is string && data.prizePool.size() >= 1 && data.prizePool.size() <= 40
+        && data.status in ['open', 'ongoing', 'completed']
+        && data.scheduledDate is string && data.scheduledDate.size() >= 4 && data.scheduledDate.size() <= 30
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorUid', 'actorEmail', 'actorRole', 'action', 'target', 'createdAt'])
+        && data.keys().hasOnly(['actorUid', 'actorEmail', 'actorRole', 'action', 'target', 'createdAt'])
+        && isValidId(data.actorUid)
+        && data.actorUid == request.auth.uid
+        && data.actorEmail is string && data.actorEmail.size() >= 5 && data.actorEmail.size() <= 120
+        && data.actorRole in ['admin', 'super_admin']
+        && data.action is string && data.action.size() >= 3 && data.action.size() <= 80
+        && data.target is string && data.target.size() >= 1 && data.target.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidPublicRegistration(data) {
+      return data.keys().hasAll(['name', 'whatsapp', 'status', 'expiresAtMs', 'createdAt'])
+        && data.keys().hasOnly(['name', 'whatsapp', 'tournamentId', 'proofUrl', 'status', 'expiresAtMs', 'createdAt'])
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.whatsapp is string && data.whatsapp.size() >= 8 && data.whatsapp.size() <= 24 && data.whatsapp.matches('^[0-9+\\-\\s]+$')
+        && (!('tournamentId' in data) || isValidId(data.tournamentId))
+        && (!('proofUrl' in data) || (data.proofUrl is string && data.proofUrl.size() >= 10 && data.proofUrl.size() <= 2048 && data.proofUrl.matches('^https://.+')))
+        && data.status in ['pending', 'approved', 'rejected', 'expired']
+        && data.expiresAtMs is int && data.expiresAtMs > 0
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAppBrandingSettings(data) {
+      return data.keys().hasAll(['backgroundUrl', 'backgroundOpacity', 'logoUrl', 'logoOpacity', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly(['backgroundUrl', 'backgroundOpacity', 'logoUrl', 'logoOpacity', 'updatedBy', 'updatedAt'])
+        && data.backgroundUrl is string && data.backgroundUrl.size() >= 1 && data.backgroundUrl.size() <= 2048 && data.backgroundUrl.matches('^(https://|/assets/).+')
+        && data.backgroundOpacity is number && data.backgroundOpacity >= 0.1 && data.backgroundOpacity <= 1.0
+        && data.logoUrl is string && data.logoUrl.size() >= 1 && data.logoUrl.size() <= 2048 && data.logoUrl.matches('^(https://|/assets/).+')
+        && data.logoOpacity is number && data.logoOpacity >= 0.1 && data.logoOpacity <= 1.0
+        && isValidId(data.updatedBy)
+        && data.updatedBy == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSeasonState(data) {
+      return data.keys().hasAll(['seasonTitle', 'maxPlayers', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly([
+          'seasonTitle', 'maxPlayers', 'whatsappGroupLink', 'bankAccounts',
+          'activeBankCount', 'participants', 'bracketConfig', 'rounds',
+          'livescoreSettings', 'branding', 'updatedBy', 'updatedAt'
+        ])
+        && data.seasonTitle is string && data.seasonTitle.size() >= 2 && data.seasonTitle.size() <= 100
+        && data.maxPlayers is int && data.maxPlayers >= 5 && data.maxPlayers <= 1000
+        && (!('whatsappGroupLink' in data) || (data.whatsappGroupLink is string && data.whatsappGroupLink.size() <= 300))
+        && isValidId(data.updatedBy)
+        && data.updatedBy == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // Collection: /users/{userId} (PII-Isolated Profiles)
+    // ---------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (isOwner(userId) || isSuperAdmin());
+      allow list: if isSignedIn() && (isBootstrappedSuperAdmin() || resource.data.uid == request.auth.uid);
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == request.auth.uid
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'requestedRole', 'updatedAt']))
+          || (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'requestedRole', 'updatedAt']))
+        );
+
+      allow delete: if isValidId(userId) && isSuperAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Collection: /admins/{adminUid} (Authoritative RBAC Registry)
+    // ---------------------------------------------------------
+    match /admins/{adminUid} {
+      allow get: if isSignedIn() && isValidId(adminUid) && (isOwner(adminUid) || isSuperAdmin());
+      allow list: if isSignedIn() && (isBootstrappedSuperAdmin() || resource.data.uid == request.auth.uid);
+
+      allow create: if isVerifiedUser()
+        && isValidId(adminUid)
+        && isValidAdminRecord(incoming(), adminUid)
+        && incoming().grantedBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isSuperAdmin();
+
+      allow update: if isVerifiedUser()
+        && isValidId(adminUid)
+        && isValidAdminRecord(incoming(), adminUid)
+        && incoming().uid == existing().uid
+        && incoming().grantedBy == existing().grantedBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isSuperAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'username', 'role', 'active', 'updatedAt']);
+
+      allow delete: if isValidId(adminUid) && isSuperAdmin() && adminUid != request.auth.uid;
+    }
+
+    // ---------------------------------------------------------
+    // Collection: /tournaments/{tournamentId}
+    // ---------------------------------------------------------
+    match /tournaments/{tournamentId} {
+      allow get: if isSignedIn() && isValidId(tournamentId) && isActiveAdmin();
+      allow list: if isSignedIn() && (isBootstrappedSuperAdmin() || resource.data.createdBy == request.auth.uid);
+
+      allow create: if isVerifiedUser()
+        && isValidId(tournamentId)
+        && isValidTournament(incoming())
+        && incoming().createdBy == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isActiveAdmin();
+
+      allow update: if isVerifiedUser()
+        && isValidId(tournamentId)
+        && isValidTournament(incoming())
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'gameType', 'maxPlayers', 'registeredPlayers', 'prizePool', 'status', 'scheduledDate', 'updatedAt']))
+          || (
+            isActiveAdmin()
+            && existing().createdBy == request.auth.uid
+            && existing().status != 'completed'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'gameType', 'maxPlayers', 'registeredPlayers', 'prizePool', 'status', 'scheduledDate', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(tournamentId)
+        && (
+          isSuperAdmin()
+          || (isActiveAdmin() && existing().createdBy == request.auth.uid)
+        );
+    }
+
+    // ---------------------------------------------------------
+    // Collection: /audit_logs/{logId} (Append-Only Audit Trail)
+    // ---------------------------------------------------------
+    match /audit_logs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && (isSuperAdmin() || existing().actorUid == request.auth.uid);
+      allow list: if isSignedIn() && (isBootstrappedSuperAdmin() || resource.data.actorUid == request.auth.uid);
+
+      allow create: if isVerifiedUser()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().createdAt == request.time
+        && isActiveAdmin();
+
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // ---------------------------------------------------------
+    // Collection: /public_registrations/{regId}
+    // ---------------------------------------------------------
+    match /public_registrations/{regId} {
+      allow get: if isValidId(regId) && isActiveAdmin();
+      allow list: if isSignedIn() && isBootstrappedSuperAdmin();
+
+      allow create: if isValidId(regId)
+        && isValidPublicRegistration(incoming())
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(regId)
+        && isValidPublicRegistration(incoming())
+        && incoming().createdAt == existing().createdAt
+        && isActiveAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'whatsapp', 'proofUrl', 'status', 'expiresAtMs']);
+
+      allow delete: if isValidId(regId) && isActiveAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Collection: /app_settings/{settingId} (Publicly Readable Branding Settings)
+    // ---------------------------------------------------------
+    match /app_settings/{settingId} {
+      allow get: if isValidId(settingId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(settingId)
+        && isValidAppBrandingSettings(incoming())
+        && incoming().updatedAt == request.time
+        && isActiveAdmin();
+
+      allow update: if isVerifiedUser()
+        && isValidId(settingId)
+        && isValidAppBrandingSettings(incoming())
+        && incoming().updatedAt == request.time
+        && isActiveAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'backgroundUrl', 'backgroundOpacity', 'logoUrl', 'logoOpacity', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(settingId) && isSuperAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Collection: /app_state/{seasonId} (Publicly Readable Tournament Hub)
+    // ---------------------------------------------------------
+    match /app_state/{seasonId} {
+      allow get: if isValidId(seasonId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(seasonId)
+        && isValidSeasonState(incoming())
+        && incoming().updatedAt == request.time
+        && isActiveAdmin();
+
+      allow update: if isVerifiedUser()
+        && isValidId(seasonId)
+        && isValidSeasonState(incoming())
+        && incoming().updatedAt == request.time
+        && isActiveAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'seasonTitle', 'maxPlayers', 'whatsappGroupLink', 'bankAccounts',
+          'activeBankCount', 'participants', 'bracketConfig', 'rounds',
+          'livescoreSettings', 'branding', 'updatedBy', 'updatedAt'
+        ]);
+
+      allow delete: if isValidId(seasonId)
+        && (
+          isSuperAdmin()
+          || (isActiveAdmin() && existing().updatedBy == request.auth.uid)
+        );
+    }
+  }
+}

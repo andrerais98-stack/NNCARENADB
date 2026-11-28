@@ -1,0 +1,139 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile isolated by UID without privilege elevation fields.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-zA-Z0-9_.-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "email": { "type": "string", "format": "email", "minLength": 5, "maxLength": 120 },
+        "requestedRole": { "type": "string", "enum": ["admin", "super_admin", "member"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "displayName", "email", "requestedRole", "createdAt", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Authoritative RBAC role record managed strictly by Super Admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 5, "maxLength": 120 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-zA-Z0-9_.-]+$" },
+        "role": { "type": "string", "enum": ["admin", "super_admin"] },
+        "active": { "type": "boolean" },
+        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "username", "role", "active", "grantedBy", "createdAt", "updatedAt"]
+    },
+    "Tournament": {
+      "title": "Tournament",
+      "description": "Card tournament schedule, seat capacity, prize pool, and operational status.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 3, "maxLength": 100 },
+        "gameType": { "type": "string", "enum": ["Kartu Song", "Texas Hold'em", "Bridge", "Remi", "Capsa Susun", "Blackjack"] },
+        "maxPlayers": { "type": "integer" },
+        "registeredPlayers": { "type": "integer" },
+        "prizePool": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "status": { "type": "string", "enum": ["open", "ongoing", "completed"] },
+        "scheduledDate": { "type": "string", "minLength": 4, "maxLength": 30 },
+        "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "gameType", "maxPlayers", "registeredPlayers", "prizePool", "status", "scheduledDate", "createdBy", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable append-only security and tournament administration log entry.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "format": "email", "minLength": 5, "maxLength": 120 },
+        "actorRole": { "type": "string", "enum": ["admin", "super_admin"] },
+        "action": { "type": "string", "minLength": 3, "maxLength": 80 },
+        "target": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "actorRole", "action", "target", "createdAt"]
+    },
+    "PublicRegistration": {
+      "title": "PublicRegistration",
+      "description": "Public player registration submission awaiting committee confirmation with optional ImgBB transfer proof URL.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "whatsapp": { "type": "string", "minLength": 8, "maxLength": 24, "pattern": "^[0-9+\\-\\s]+$" },
+        "tournamentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "proofUrl": { "type": "string", "minLength": 10, "maxLength": 2048, "pattern": "^https://.+" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "expired"] },
+        "expiresAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "whatsapp", "status", "expiresAtMs", "createdAt"]
+    },
+    "AppBrandingSettings": {
+      "title": "AppBrandingSettings",
+      "description": "Publicly readable application display settings (top-left logo URL, background image URL, and opacity controls) stored via ImgBB URLs.",
+      "type": "object",
+      "properties": {
+        "backgroundUrl": { "type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^(https://|/assets/).+" },
+        "backgroundOpacity": { "type": "number" },
+        "logoUrl": { "type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^(https://|/assets/).+" },
+        "logoOpacity": { "type": "number" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["backgroundUrl", "backgroundOpacity", "logoUrl", "logoOpacity", "updatedBy", "updatedAt"]
+    },
+    "SeasonState": {
+      "title": "SeasonState",
+      "description": "Publicly readable tournament configuration, approved roster, rolling brackets, livescores, and branding.",
+      "type": "object",
+      "properties": {
+        "seasonTitle": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "maxPlayers": { "type": "integer" },
+        "whatsappGroupLink": { "type": "string", "maxLength": 300 },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["seasonTitle", "maxPlayers", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "PII-isolated private user profiles."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Authoritative Admin and Super Admin RBAC registry."
+    },
+    "/tournaments/{tournamentId}": {
+      "schema": { "$ref": "#/entities/Tournament" },
+      "description": "Managed card tournaments."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable administrative audit logs."
+    },
+    "/public_registrations/{regId}": {
+      "schema": { "$ref": "#/entities/PublicRegistration" },
+      "description": "Public registration queue readable and approvable by Admins."
+    },
+    "/app_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppBrandingSettings" },
+      "description": "Global display branding settings (logo and background ImgBB URLs)."
+    },
+    "/app_state/{seasonId}": {
+      "schema": { "$ref": "#/entities/SeasonState" },
+      "description": "Published tournament roster, brackets, livescore, bank settings, and visual branding."
+    }
+  }
+}

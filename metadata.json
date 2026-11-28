@@ -1,0 +1,6 @@
+{
+  "name": "Tournament Kartu — Sistem Administrasi Turnamen",
+  "description": "Portal autentikasi Admin & Super Admin dan konsol manajemen turnamen kartu terintegrasi dengan Firebase Authentication dan Cloud Firestore.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
