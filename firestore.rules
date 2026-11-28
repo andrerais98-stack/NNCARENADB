@@ -91,6 +91,21 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidManagedAdminAccount(data, accountId) {
+      return data.keys().hasAll(['id', 'adminId', 'displayName', 'passwordHash', 'role', 'active', 'createdAtMs', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'adminId', 'displayName', 'passwordHash', 'role', 'active', 'createdAtMs', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.id == accountId
+        && data.adminId is string && data.adminId.size() >= 3 && data.adminId.size() <= 40 && data.adminId.matches('^[a-zA-Z0-9_.-]+$')
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.passwordHash is string && data.passwordHash.size() >= 4 && data.passwordHash.size() <= 128
+        && data.role in ['admin', 'super_admin']
+        && data.active is bool
+        && data.createdAtMs is int && data.createdAtMs >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidTournament(data) {
       return data.keys().hasAll([
           'name', 'gameType', 'maxPlayers', 'registeredPlayers',
@@ -98,7 +113,11 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'name', 'gameType', 'maxPlayers', 'registeredPlayers',
-          'prizePool', 'status', 'scheduledDate', 'createdBy', 'createdAt', 'updatedAt'
+          'prizePool', 'status', 'scheduledDate', 'location', 'entryFee',
+          'whatsappGroupLink', 'bankAccounts', 'activeBankCount',
+          'logoUrl', 'backgroundUrl', 'logoOpacity', 'backgroundOpacity',
+          'bracketConfig', 'livescoreSettings',
+          'createdBy', 'createdAt', 'updatedAt'
         ])
         && data.name is string && data.name.size() >= 3 && data.name.size() <= 100
         && data.gameType in ['Kartu Song', "Texas Hold'em", 'Bridge', 'Remi', 'Capsa Susun', 'Blackjack']
@@ -107,8 +126,48 @@ service cloud.firestore {
         && data.prizePool is string && data.prizePool.size() >= 1 && data.prizePool.size() <= 40
         && data.status in ['open', 'ongoing', 'completed']
         && data.scheduledDate is string && data.scheduledDate.size() >= 4 && data.scheduledDate.size() <= 30
+        && (!('location' in data) || (data.location is string && data.location.size() <= 80))
+        && (!('entryFee' in data) || (data.entryFee is string && data.entryFee.size() <= 40))
+        && (!('whatsappGroupLink' in data) || (data.whatsappGroupLink is string && data.whatsappGroupLink.size() <= 300))
+        && (!('activeBankCount' in data) || (data.activeBankCount is int && data.activeBankCount >= 1 && data.activeBankCount <= 5))
+        && (!('bankAccounts' in data) || (data.bankAccounts is list && data.bankAccounts.size() <= 5 && (data.bankAccounts.size() == 0 || data.bankAccounts[0] is map)))
+        && (!('logoUrl' in data) || (data.logoUrl is string && data.logoUrl.size() >= 1 && data.logoUrl.size() <= 2048 && data.logoUrl.matches('^(https://|/assets/).+')))
+        && (!('backgroundUrl' in data) || (data.backgroundUrl is string && data.backgroundUrl.size() >= 1 && data.backgroundUrl.size() <= 2048 && data.backgroundUrl.matches('^(https://|/assets/).+')))
+        && (!('logoOpacity' in data) || (data.logoOpacity is number && data.logoOpacity >= 0.1 && data.logoOpacity <= 1.0))
+        && (!('backgroundOpacity' in data) || (data.backgroundOpacity is number && data.backgroundOpacity >= 0.1 && data.backgroundOpacity <= 1.0))
+        && (!('bracketConfig' in data) || data.bracketConfig is map)
+        && (!('livescoreSettings' in data) || data.livescoreSettings is map)
         && isValidId(data.createdBy)
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTournamentParticipant(data, tournamentId, participantId) {
+      return data.keys().hasAll([
+          'id', 'name', 'team', 'whatsapp', 'status', 'tournamentId',
+          'registeredAtMs', 'expiresAtMs', 'updatedBy', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'team', 'whatsapp', 'status', 'proofUrl', 'tournamentId',
+          'source', 'registeredAtMs', 'expiresAtMs', 'waGroupInvited',
+          'updatedBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == participantId
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.team is string && data.team.size() <= 60
+        && data.whatsapp is string && data.whatsapp.size() >= 8 && data.whatsapp.size() <= 24 && data.whatsapp.matches('^[0-9+\\-\\s]+$')
+        && data.status in ['pending', 'approved', 'rejected', 'expired']
+        && (!('proofUrl' in data) || (data.proofUrl is string && data.proofUrl.size() >= 10 && data.proofUrl.size() <= 2048 && data.proofUrl.matches('^https://.+')))
+        && isValidId(data.tournamentId)
+        && data.tournamentId == tournamentId
+        && (!('source' in data) || data.source in ['public_registration', 'roster'])
+        && data.registeredAtMs is int && data.registeredAtMs >= 0
+        && data.expiresAtMs is int && data.expiresAtMs > 0
+        && (!('waGroupInvited' in data) || data.waGroupInvited is bool)
+        && isValidId(data.updatedBy)
+        && data.updatedBy == request.auth.uid
+        && (!('createdAt' in data) || data.createdAt is timestamp)
         && data.updatedAt is timestamp;
     }
 
@@ -141,11 +200,16 @@ service cloud.firestore {
 
     function isValidAppBrandingSettings(data) {
       return data.keys().hasAll(['backgroundUrl', 'backgroundOpacity', 'logoUrl', 'logoOpacity', 'updatedBy', 'updatedAt'])
-        && data.keys().hasOnly(['backgroundUrl', 'backgroundOpacity', 'logoUrl', 'logoOpacity', 'updatedBy', 'updatedAt'])
+        && data.keys().hasOnly([
+          'backgroundUrl', 'backgroundOpacity', 'logoUrl', 'logoOpacity',
+          'orientationMode', 'adSlots', 'updatedBy', 'updatedAt'
+        ])
         && data.backgroundUrl is string && data.backgroundUrl.size() >= 1 && data.backgroundUrl.size() <= 2048 && data.backgroundUrl.matches('^(https://|/assets/).+')
         && data.backgroundOpacity is number && data.backgroundOpacity >= 0.1 && data.backgroundOpacity <= 1.0
         && data.logoUrl is string && data.logoUrl.size() >= 1 && data.logoUrl.size() <= 2048 && data.logoUrl.matches('^(https://|/assets/).+')
         && data.logoOpacity is number && data.logoOpacity >= 0.1 && data.logoOpacity <= 1.0
+        && (!('orientationMode' in data) || data.orientationMode in ['auto', 'landscape', 'portrait'])
+        && (!('adSlots' in data) || (data.adSlots is list && data.adSlots.size() <= 6 && (data.adSlots.size() == 0 || data.adSlots[0] is map)))
         && isValidId(data.updatedBy)
         && data.updatedBy == request.auth.uid
         && data.updatedAt is timestamp;
@@ -154,13 +218,21 @@ service cloud.firestore {
     function isValidSeasonState(data) {
       return data.keys().hasAll(['seasonTitle', 'maxPlayers', 'updatedBy', 'updatedAt'])
         && data.keys().hasOnly([
-          'seasonTitle', 'maxPlayers', 'whatsappGroupLink', 'bankAccounts',
-          'activeBankCount', 'participants', 'bracketConfig', 'rounds',
-          'livescoreSettings', 'branding', 'updatedBy', 'updatedAt'
+          'seasonTitle', 'maxPlayers', 'activeStageIndex', 'whatsappGroupLink',
+          'bankAccounts', 'activeBankCount', 'participants', 'bracketConfig',
+          'rounds', 'livescoreSettings', 'branding', 'updatedBy', 'updatedAt'
         ])
         && data.seasonTitle is string && data.seasonTitle.size() >= 2 && data.seasonTitle.size() <= 100
         && data.maxPlayers is int && data.maxPlayers >= 5 && data.maxPlayers <= 1000
+        && (!('activeStageIndex' in data) || (data.activeStageIndex is int && data.activeStageIndex >= 0 && data.activeStageIndex <= 10))
         && (!('whatsappGroupLink' in data) || (data.whatsappGroupLink is string && data.whatsappGroupLink.size() <= 300))
+        && (!('activeBankCount' in data) || (data.activeBankCount is int && data.activeBankCount >= 1 && data.activeBankCount <= 5))
+        && (!('bankAccounts' in data) || (data.bankAccounts is list && data.bankAccounts.size() <= 5 && (data.bankAccounts.size() == 0 || data.bankAccounts[0] is map)))
+        && (!('participants' in data) || (data.participants is list && data.participants.size() <= 1000 && (data.participants.size() == 0 || data.participants[0] is map)))
+        && (!('rounds' in data) || (data.rounds is list && data.rounds.size() <= 12 && (data.rounds.size() == 0 || data.rounds[0] is map)))
+        && (!('bracketConfig' in data) || data.bracketConfig is map)
+        && (!('livescoreSettings' in data) || data.livescoreSettings is map)
+        && (!('branding' in data) || data.branding is map)
         && isValidId(data.updatedBy)
         && data.updatedBy == request.auth.uid
         && data.updatedAt is timestamp;
@@ -225,11 +297,36 @@ service cloud.firestore {
     }
 
     // ---------------------------------------------------------
-    // Collection: /tournaments/{tournamentId}
+    // Collection: /managed_admins/{accountId} (Super Admin Managed Accounts)
+    // ---------------------------------------------------------
+    match /managed_admins/{accountId} {
+      allow get: if isValidId(accountId) && isSuperAdmin();
+      allow list: if isSignedIn() && isBootstrappedSuperAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(accountId)
+        && isValidManagedAdminAccount(incoming(), accountId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && isSuperAdmin();
+
+      allow update: if isVerifiedUser()
+        && isValidId(accountId)
+        && isValidManagedAdminAccount(incoming(), accountId)
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isSuperAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['adminId', 'displayName', 'passwordHash', 'role', 'active', 'updatedAt']);
+
+      allow delete: if isValidId(accountId) && isSuperAdmin();
+    }
+
+    // ---------------------------------------------------------
+    // Collection: /tournaments/{tournamentId} (Publicly Readable Catalog, Admin/Super Admin Managed)
     // ---------------------------------------------------------
     match /tournaments/{tournamentId} {
-      allow get: if isSignedIn() && isValidId(tournamentId) && isActiveAdmin();
-      allow list: if isSignedIn() && (isBootstrappedSuperAdmin() || resource.data.createdBy == request.auth.uid);
+      allow read: if true;
 
       allow create: if isVerifiedUser()
         && isValidId(tournamentId)
@@ -246,20 +343,61 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isSuperAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'gameType', 'maxPlayers', 'registeredPlayers', 'prizePool', 'status', 'scheduledDate', 'updatedAt']))
+          isSuperAdmin()
           || (
             isActiveAdmin()
             && existing().createdBy == request.auth.uid
             && existing().status != 'completed'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'gameType', 'maxPlayers', 'registeredPlayers', 'prizePool', 'status', 'scheduledDate', 'updatedAt'])
           )
-        );
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'gameType', 'maxPlayers', 'registeredPlayers',
+          'prizePool', 'status', 'scheduledDate', 'location', 'entryFee',
+          'whatsappGroupLink', 'bankAccounts', 'activeBankCount',
+          'logoUrl', 'backgroundUrl', 'logoOpacity', 'backgroundOpacity',
+          'bracketConfig', 'livescoreSettings', 'updatedAt'
+        ]);
 
       allow delete: if isValidId(tournamentId)
         && (
           isSuperAdmin()
           || (isActiveAdmin() && existing().createdBy == request.auth.uid)
         );
+
+      // ---------------------------------------------------------
+      // Subcollection: /tournaments/{tournamentId}/participants/{participantId}
+      // Official Approved Roster synced real-time to all devices
+      // ---------------------------------------------------------
+      match /participants/{participantId} {
+        allow read: if true;
+
+        allow create: if isVerifiedUser()
+          && isValidId(tournamentId)
+          && isValidId(participantId)
+          && isValidTournamentParticipant(incoming(), tournamentId, participantId)
+          && incoming().updatedAt == request.time
+          && isActiveAdmin()
+          && exists(/databases/$(database)/documents/tournaments/$(tournamentId));
+
+        allow update: if isVerifiedUser()
+          && isValidId(tournamentId)
+          && isValidId(participantId)
+          && isValidTournamentParticipant(incoming(), tournamentId, participantId)
+          && incoming().id == existing().id
+          && incoming().tournamentId == existing().tournamentId
+          && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+          && incoming().updatedAt == request.time
+          && isActiveAdmin()
+          && exists(/databases/$(database)/documents/tournaments/$(tournamentId))
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'team', 'whatsapp', 'status', 'proofUrl', 'source',
+            'expiresAtMs', 'waGroupInvited', 'updatedBy', 'updatedAt'
+          ]);
+
+        allow delete: if isValidId(tournamentId)
+          && isValidId(participantId)
+          && isActiveAdmin();
+      }
     }
 
     // ---------------------------------------------------------
@@ -303,11 +441,10 @@ service cloud.firestore {
     }
 
     // ---------------------------------------------------------
-    // Collection: /app_settings/{settingId} (Publicly Readable Branding Settings)
+    // Collection: /app_settings/{settingId} (Publicly Readable Display Settings)
     // ---------------------------------------------------------
     match /app_settings/{settingId} {
-      allow get: if isValidId(settingId);
-      allow list: if false;
+      allow read: if true;
 
       allow create: if isVerifiedUser()
         && isValidId(settingId)
@@ -321,18 +458,18 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && isActiveAdmin()
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'backgroundUrl', 'backgroundOpacity', 'logoUrl', 'logoOpacity', 'updatedBy', 'updatedAt'
+          'backgroundUrl', 'backgroundOpacity', 'logoUrl', 'logoOpacity',
+          'orientationMode', 'adSlots', 'updatedBy', 'updatedAt'
         ]);
 
       allow delete: if isValidId(settingId) && isSuperAdmin();
     }
 
     // ---------------------------------------------------------
-    // Collection: /app_state/{seasonId} (Publicly Readable Tournament Hub)
+    // Collection: /app_state/{seasonId} (Publicly Readable Brackets, Livescore, Wildcard & Rekap Juara)
     // ---------------------------------------------------------
     match /app_state/{seasonId} {
-      allow get: if isValidId(seasonId);
-      allow list: if false;
+      allow read: if true;
 
       allow create: if isVerifiedUser()
         && isValidId(seasonId)
@@ -346,9 +483,9 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && isActiveAdmin()
         && incoming().diff(existing()).affectedKeys().hasOnly([
-          'seasonTitle', 'maxPlayers', 'whatsappGroupLink', 'bankAccounts',
-          'activeBankCount', 'participants', 'bracketConfig', 'rounds',
-          'livescoreSettings', 'branding', 'updatedBy', 'updatedAt'
+          'seasonTitle', 'maxPlayers', 'activeStageIndex', 'whatsappGroupLink',
+          'bankAccounts', 'activeBankCount', 'participants', 'bracketConfig',
+          'rounds', 'livescoreSettings', 'branding', 'updatedBy', 'updatedAt'
         ]);
 
       allow delete: if isValidId(seasonId)

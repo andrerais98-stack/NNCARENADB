@@ -130,100 +130,6 @@ export function formatPaymentCountdown(
   };
 }
 
-export function buildDefaultBankAccounts(): BankAccount[] {
-  return [
-    {
-      id: 'bank-1',
-      bankName: 'BCA',
-      accountNumber: '7890 1234 5678',
-      accountHolder: 'NNC ARENA',
-    },
-    {
-      id: 'bank-2',
-      bankName: 'BRI',
-      accountNumber: '0042 0100 8899 530',
-      accountHolder: 'NNC ARENA',
-    },
-    {
-      id: 'bank-3',
-      bankName: 'MANDIRI',
-      accountNumber: '1320 0987 6543 2',
-      accountHolder: 'NNC ARENA',
-    },
-    {
-      id: 'bank-4',
-      bankName: 'BNI',
-      accountNumber: '0456 7891 23',
-      accountHolder: 'NNC ARENA',
-    },
-    {
-      id: 'bank-5',
-      bankName: 'Dana',
-      accountNumber: '0812 8899 7766',
-      accountHolder: 'NNC ARENA',
-    },
-  ];
-}
-
-export function buildDefaultParticipants(nowMs: number = Date.now()): Participant[] {
-  const seeds: Array<[string, string]> = [
-    ['Ricky (NNC)', '081345678901'],
-    ['Andre (BMT)', '081233445566'],
-    ['Dedy (KMC)', '082177889900'],
-    ['Iwan (SRC)', '081266774455'],
-    ['Adis (G2)', '085233446677'],
-    ['Mantiri (SLC)', '081399876655'],
-    ['Hayun (RBT)', '081288997766'],
-    ['Yuda (BSC)', '082244556677'],
-    ['Diana (KMC)', '081377665544'],
-    ['Rio (NFC)', '081299001122'],
-    ['Erik (NNC)', '081355667788'],
-    ['Jerry (BMT)', '081277889911'],
-    ['Cakra (SRC)', '085311223344'],
-    ['Priska (RBT)', '082133445577'],
-    ['Heny (G2)', '081322334455'],
-    ['Susanto (KMC)', '081244556688'],
-    ['Tanto (NFC)', '085266778899'],
-    ['Riko (SLC)', '081388990011'],
-    ['Veron (BMT)', '081211223399'],
-    ['Ardi (NFC)', '082255667788'],
-    ['Adi (NNC)', '081366778800'],
-    ['Kadir (SRC)', '081299887766'],
-    ['Fery (BSC)', '085277889922'],
-    ['Rian (G2)', '082144556699'],
-    ['Dika (KMC)', '081311224466'],
-    ['Deni (RBT)', '081255667700'],
-    ['Agus (NNC)', '085322335577'],
-    ['Jeki (KMC)', '082166778811'],
-    ['Galang (G2)', '081377889933'],
-    ['Fadli (SRC)', '081233557799'],
-    ['Doni (BSC)', '085244668800'],
-    ['Nando (NFC)', '082277889944'],
-    ['Yogi (SLC)', '081399002244'],
-    ['Hendra (RBT)', '081266880022'],
-    ['Budi (BMT)', '085344556611'],
-    ['Fajar (NNC)', '082188990033'],
-    ['Anto (KMC)', '081344668822'],
-    ['Rama (SLC)', '081277991133'],
-    ['Taufik (BSC)', '085211335577'],
-    ['Bagas (RBT)', '082233557711'],
-  ];
-
-  return seeds.map(([rawName, wa], index) => {
-    const parsed = extractTeamFromName(rawName);
-    return {
-      id: `p-${String(index + 1).padStart(2, '0')}`,
-      name: parsed.fullName,
-      team: parsed.team,
-      whatsapp: wa,
-      status: 'approved',
-      registeredAtMs: nowMs - (40 - index) * 600_000,
-      expiresAtMs: nowMs + PAYMENT_DURATION_MS,
-      waGroupInvited: true,
-    };
-  });
-}
-
 export function buildDefaultBracketConfig(): BracketConfig {
   const stages: BracketStageConfig[] = [
     { stageIndex: 0, label: 'R1 - Pengisian', tableCount: 8, qualifiersPerTable: 3 },
@@ -718,93 +624,6 @@ export function computeRankSummariesAcrossTables(
   return result;
 }
 
-export function buildInitialKartuSongState(nowMs: number = Date.now()): KartuSongState {
-  const participants = buildDefaultParticipants(nowMs);
-  const bracketConfig = buildDefaultBracketConfig();
-  const livescoreSettings = buildDefaultLivescoreSettings();
-
-  const initialTables = rollTablesAntiSameTeam(
-    participants,
-    bracketConfig.stages[0].tableCount,
-    bracketConfig.playersPerTable,
-    20261126
-  );
-
-  // Seed realistic sample scores on Tables 1-3 so Livescore, Juara 1-5 & Wildcard look immediately rich
-  const seededTables = initialTables.map((table) => {
-    if (table.tableNumber > 3 || table.slots.length < 5) return table;
-    let updated = table;
-    const sampleRounds: ScorePresetKey[][] = [
-      ['juara1', 'juara2', 'juara3', 'juara4', 'mati'],
-      ['clean', 'juara2', 'juara3', 'juara4', 'song'],
-      ['juara3', 'juara4', 'song', 'juara2', 'juara5'],
-    ];
-    sampleRounds.forEach((presets, roundIdx) => {
-      presets.forEach((preset, slotIdx) => {
-        const slot = updated.slots[slotIdx];
-        if (slot) {
-          updated = applyScorePresetWithSwap(
-            updated,
-            roundIdx + 1,
-            slot.participantId,
-            preset,
-            livescoreSettings.points
-          );
-        }
-      });
-    });
-    return {
-      ...updated,
-      currentSubRound: 3,
-      completed: table.tableNumber <= 2,
-    };
-  });
-
-  const rounds: TournamentRoundState[] = bracketConfig.stages.map((stage, idx) => ({
-    stageIndex: stage.stageIndex,
-    label: stage.label,
-    tables: idx === 0 ? seededTables : [],
-    rolled: idx === 0,
-    ended: false,
-  }));
-
-  const pendingSample: Participant = {
-    id: 'reg-sample-pending',
-    name: 'Rizal (NNC)',
-    team: 'NNC',
-    whatsapp: '081399112233',
-    status: 'pending',
-    registeredAtMs: nowMs - 1_800_000,
-    expiresAtMs: nowMs + PAYMENT_DURATION_MS - 1_800_000,
-    waGroupInvited: false,
-  };
-
-  return {
-    seasonTitle: 'TURNAMEN KARTU SONG — SEASON 1',
-    maxPlayers: 45,
-    whatsappGroupLink: 'https://chat.whatsapp.com/NNCArenaSeason1',
-    activeBankCount: 2,
-    bankAccounts: buildDefaultBankAccounts(),
-    participants: [pendingSample, ...participants],
-    bracketConfig,
-    activeStageIndex: 0,
-    rounds,
-    livescoreSettings,
-    branding: buildDefaultBranding(),
-    adminAccounts: [
-      {
-        id: 'adm-default-1',
-        adminId: 'admin_nnc',
-        displayName: 'Panitia Utama',
-        passwordHash: simpleSyncHash('admin123', 'tk_salt_2026'),
-        role: 'admin',
-        active: true,
-        createdAtMs: nowMs,
-      },
-    ],
-  };
-}
-
 /**
  * Deterministic portable SHA-like hash fallback for synchronous admin credential
  * verification in browser & Node tests without storing plaintext passwords.
@@ -873,9 +692,7 @@ export function createTournamentItem(
     targetRounds: Math.max(1, Math.min(20, Math.trunc(input.targetRounds) || 6)),
   };
 
-  const participants: Participant[] = input.seedSampleParticipants
-    ? buildDefaultParticipants(nowMs).slice(0, Math.min(40, maxPlayers))
-    : [];
+  const participants: Participant[] = [];
 
   const rounds: TournamentRoundState[] = bracketConfig.stages.map((stage) => ({
     stageIndex: stage.stageIndex,
@@ -888,40 +705,28 @@ export function createTournamentItem(
   const state: KartuSongState = {
     seasonTitle: cleanName.toUpperCase(),
     maxPlayers,
-    whatsappGroupLink:
-      input.whatsappGroupLink.trim() || 'https://chat.whatsapp.com/NNCArenaOfficial',
+    whatsappGroupLink: input.whatsappGroupLink.trim().slice(0, 300),
     activeBankCount: shared.activeBankCount ?? 2,
-    bankAccounts: shared.bankAccounts ? shared.bankAccounts.map((b) => ({ ...b })) : buildDefaultBankAccounts(),
+    bankAccounts: shared.bankAccounts ? shared.bankAccounts.map((b) => ({ ...b })) : [],
     participants,
     bracketConfig,
     activeStageIndex: 0,
     rounds,
     livescoreSettings,
     branding: shared.branding ? { ...shared.branding } : buildDefaultBranding(),
-    adminAccounts: shared.adminAccounts
-      ? shared.adminAccounts.map((a) => ({ ...a }))
-      : [
-          {
-            id: 'adm-default-1',
-            adminId: 'admin_nnc',
-            displayName: 'Panitia Utama',
-            passwordHash: simpleSyncHash('admin123', 'tk_salt_2026'),
-            role: 'admin',
-            active: true,
-            createdAtMs: nowMs,
-          },
-        ],
+    adminAccounts: shared.adminAccounts ? shared.adminAccounts.map((a) => ({ ...a })) : [],
   };
 
   return {
     id: sanitizeTournamentId(cleanName, nowMs),
     name: cleanName,
     gameType: TOURNAMENT_GAME_TYPES.includes(input.gameType) ? input.gameType : 'Kartu Song',
-    scheduledDate: (input.scheduledDate.trim() || '2026-12-20').slice(0, 30),
-    prizePool: (input.prizePool.trim() || 'Rp 10.000.000').slice(0, 40),
-    location: (input.location.trim() || 'NNC Arena Utama').slice(0, 80),
-    entryFee: (input.entryFee.trim() || 'Rp 100.000').slice(0, 40),
+    scheduledDate: input.scheduledDate.trim().slice(0, 30),
+    prizePool: input.prizePool.trim().slice(0, 40),
+    location: input.location.trim().slice(0, 80),
+    entryFee: input.entryFee.trim().slice(0, 40),
     status: input.status,
+    registeredPlayers: 0,
     createdBy: input.createdBy || 'super_admin',
     createdAtMs: nowMs,
     updatedAtMs: nowMs,
@@ -929,60 +734,45 @@ export function createTournamentItem(
   };
 }
 
-export function buildInitialMultiTournamentStore(
-  nowMs: number = Date.now(),
-  migratedState?: KartuSongState
-): MultiTournamentStore {
-  const season1State = migratedState ?? buildInitialKartuSongState(nowMs);
-
-  const season1: TournamentItem = {
-    id: 'season_1',
-    name: 'Turnamen Kartu Song — Season 1',
-    gameType: 'Kartu Song',
-    scheduledDate: '2026-11-30',
-    prizePool: 'Rp 15.000.000',
-    location: 'NNC Arena Utama',
-    entryFee: 'Rp 100.000',
-    status: 'ongoing',
-    createdBy: 'super_admin',
-    createdAtMs: nowMs - 86_400_000,
-    updatedAtMs: nowMs,
-    state: season1State,
-  };
-
-  const season2 = createTournamentItem(
-    {
-      name: 'Turnamen Kartu Song — Season 2',
-      gameType: 'Kartu Song',
-      scheduledDate: '2026-12-20',
-      prizePool: 'Rp 25.000.000',
-      location: 'NNC Arena Grand Hall',
-      entryFee: 'Rp 150.000',
-      status: 'open',
-      maxPlayers: 50,
-      initialTableCount: 10,
-      playersPerTable: 5,
-      totalStages: 5,
-      targetMode: 'rounds',
-      targetPoints: 30,
-      targetRounds: 6,
-      whatsappGroupLink: 'https://chat.whatsapp.com/NNCArenaSeason2',
-      seedSampleParticipants: false,
-      createdBy: 'super_admin',
-    },
-    {
-      branding: season1State.branding,
-      adminAccounts: season1State.adminAccounts,
-      bankAccounts: season1State.bankAccounts,
-      activeBankCount: season1State.activeBankCount,
-    },
-    nowMs
-  );
-  season2.id = 'season_2';
-
+/**
+ * Returns a clean empty multi-tournament store (no hardcoded Season 1 / Season 2).
+ * All tournaments are synced live from Cloud Firestore `/tournaments`.
+ */
+export function buildInitialMultiTournamentStore(): MultiTournamentStore {
   return {
-    activeTournamentId: season1.id,
-    tournaments: [season1, season2],
+    activeTournamentId: '',
+    tournaments: [],
+  };
+}
+
+/**
+ * Safe empty fallback KartuSongState used only while Firestore loads or when
+ * zero tournaments exist yet in `/tournaments`.
+ */
+export function buildEmptyKartuSongState(
+  branding?: AppBranding,
+  adminAccounts: ManagedAdminAccount[] = []
+): KartuSongState {
+  const bracketConfig = buildDefaultBracketConfig();
+  return {
+    seasonTitle: 'BELUM ADA TURNAMEN',
+    maxPlayers: 40,
+    whatsappGroupLink: '',
+    activeBankCount: 2,
+    bankAccounts: [],
+    participants: [],
+    bracketConfig,
+    activeStageIndex: 0,
+    rounds: bracketConfig.stages.map((s) => ({
+      stageIndex: s.stageIndex,
+      label: s.label,
+      tables: [],
+      rolled: false,
+      ended: false,
+    })),
+    livescoreSettings: buildDefaultLivescoreSettings(),
+    branding: branding ? { ...branding } : buildDefaultBranding(),
+    adminAccounts: adminAccounts.map((a) => ({ ...a })),
   };
 }
 
@@ -1075,18 +865,17 @@ export function updateTournamentItem(
 }
 
 /**
- * Safely deletes a tournament from the store (always keeping at least 1 tournament)
- * and switches activeTournamentId to the next available tournament if needed.
+ * Deletes a tournament from the in-memory store and switches activeTournamentId
+ * to the next remaining tournament (or empty string if none remain).
  */
 export function deleteTournamentFromStore(
   store: MultiTournamentStore,
   tournamentId: string
 ): MultiTournamentStore {
-  if (store.tournaments.length <= 1) return store;
   const remaining = store.tournaments.filter((t) => t.id !== tournamentId);
   if (remaining.length === store.tournaments.length) return store;
   const nextActive =
-    store.activeTournamentId === tournamentId ? remaining[0].id : store.activeTournamentId;
+    store.activeTournamentId === tournamentId ? (remaining[0]?.id ?? '') : store.activeTournamentId;
   return {
     activeTournamentId: nextActive,
     tournaments: remaining,

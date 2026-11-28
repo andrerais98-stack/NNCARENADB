@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   applyScorePresetWithSwap,
   buildDefaultLivescoreSettings,
-  buildDefaultParticipants,
+  buildEmptyKartuSongState,
   buildInitialMultiTournamentStore,
   buildWhatsappGroupInviteUrl,
   clampMaxPlayers,
@@ -48,7 +48,12 @@ test('clampMaxPlayers enforces 5..1000 multiples of 5 and point ranges match spe
 });
 
 test('rollTablesAntiSameTeam separates teammates across tables whenever possible', () => {
-  const players = buildDefaultParticipants(1000); // 40 players, max 5-6 per team across 8 tables
+  const teamsPool = ['T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'T8'];
+  const players = Array.from({ length: 40 }, (_, i) => ({
+    id: `p-${i + 1}`,
+    name: `Pemain ${i + 1} (${teamsPool[i % teamsPool.length]})`,
+    team: teamsPool[i % teamsPool.length],
+  }));
   const tables = rollTablesAntiSameTeam(players, 8, 5, 12345);
 
   assert.equal(tables.length, 8);
@@ -264,7 +269,6 @@ test('sanitizeTournamentId and createTournamentItem produce Firestore-safe isola
       targetPoints: 35,
       targetRounds: 6,
       whatsappGroupLink: 'https://chat.whatsapp.com/Merdeka2026',
-      seedSampleParticipants: true,
       createdBy: 'admin_uid_1',
     },
     {},
@@ -277,22 +281,60 @@ test('sanitizeTournamentId and createTournamentItem produce Firestore-safe isola
   assert.equal(trn.state.rounds.length, 4);
   assert.equal(trn.state.livescoreSettings.targetMode, 'points');
   assert.equal(trn.state.livescoreSettings.targetPoints, 35);
-  assert.equal(trn.state.participants.length, 40);
+  // Zero hardcoded default participants, bank accounts, or admin credentials
+  assert.equal(trn.state.participants.length, 0);
+  assert.equal(trn.state.bankAccounts.length, 0);
+  assert.equal(trn.state.adminAccounts.length, 0);
 
-  const store = buildInitialMultiTournamentStore(1764200123456);
-  assert.equal(store.tournaments.length, 2);
-  assert.equal(store.activeTournamentId, 'season_1');
-  assert.equal(store.tournaments[1].id, 'season_2');
+  const emptyState = buildEmptyKartuSongState();
+  assert.equal(emptyState.participants.length, 0);
+  assert.equal(emptyState.bankAccounts.length, 0);
+  assert.equal(emptyState.adminAccounts.length, 0);
+
+  const store = buildInitialMultiTournamentStore();
+  assert.equal(store.tournaments.length, 0);
+  assert.equal(store.activeTournamentId, '');
 });
 
 test('updateTournamentItem updates metadata, bracket, and livescore while preserving existing participants and scores', () => {
-  const store = buildInitialMultiTournamentStore(1764200123456);
-  const season1 = store.tournaments[0];
-  const originalParticipantCount = season1.state.participants.length;
-  const originalRound1TablesCount = season1.state.rounds[0].tables.length;
+  const baseTournament = createTournamentItem(
+    {
+      name: 'Turnamen Pembuka Kartu Song',
+      gameType: 'Kartu Song',
+      scheduledDate: '2026-11-28',
+      prizePool: 'Rp 15.000.000',
+      location: 'Hall A',
+      entryFee: 'Rp 100.000',
+      status: 'ongoing',
+      maxPlayers: 45,
+      initialTableCount: 8,
+      playersPerTable: 5,
+      totalStages: 5,
+      targetMode: 'rounds',
+      targetPoints: 30,
+      targetRounds: 6,
+      whatsappGroupLink: 'https://chat.whatsapp.com/Initial',
+      createdBy: 'admin_uid_1',
+    },
+    {},
+    1764200123456
+  );
+  baseTournament.state.participants = [
+    {
+      id: 'p-live-1',
+      name: 'Pemain 1 (NNC)',
+      team: 'NNC',
+      whatsapp: '081200001111',
+      status: 'approved',
+      registeredAtMs: 1000,
+      expiresAtMs: 99000,
+    },
+  ];
+  const originalParticipantCount = baseTournament.state.participants.length;
+  const originalRound1TablesCount = baseTournament.state.rounds[0].tables.length;
 
-  const updated = updateTournamentItem(season1, {
-    name: 'Turnamen Kartu Song — Season 1 Edisi Khusus',
+  const updated = updateTournamentItem(baseTournament, {
+    name: 'Turnamen Kartu Song — Edisi Khusus',
     gameType: 'Remi',
     scheduledDate: '2026-12-05',
     prizePool: 'Rp 22.500.000',
@@ -309,7 +351,7 @@ test('updateTournamentItem updates metadata, bracket, and livescore while preser
     whatsappGroupLink: 'https://chat.whatsapp.com/UpdatedLink',
   });
 
-  assert.equal(updated.name, 'Turnamen Kartu Song — Season 1 Edisi Khusus');
+  assert.equal(updated.name, 'Turnamen Kartu Song — Edisi Khusus');
   assert.equal(updated.gameType, 'Remi');
   assert.equal(updated.prizePool, 'Rp 22.500.000');
   assert.equal(updated.status, 'completed');
@@ -324,19 +366,66 @@ test('updateTournamentItem updates metadata, bracket, and livescore while preser
   assert.equal(updated.state.rounds[0].tables.length, originalRound1TablesCount);
 });
 
-test('deleteTournamentFromStore deletes tournament, switches active ID when needed, and preserves final tournament', () => {
-  const store = buildInitialMultiTournamentStore(1764200123456);
-  assert.equal(store.activeTournamentId, 'season_1');
+test('deleteTournamentFromStore deletes tournaments cleanly down to empty store', () => {
+  const t1 = createTournamentItem(
+    {
+      name: 'Turnamen A',
+      gameType: 'Kartu Song',
+      scheduledDate: '2026-12-01',
+      prizePool: 'Rp 10.000.000',
+      location: 'Arena A',
+      entryFee: 'Rp 100.000',
+      status: 'open',
+      maxPlayers: 40,
+      initialTableCount: 8,
+      playersPerTable: 5,
+      totalStages: 5,
+      targetMode: 'rounds',
+      targetPoints: 30,
+      targetRounds: 6,
+      whatsappGroupLink: '',
+      createdBy: 'admin_1',
+    },
+    {},
+    1764200123001
+  );
+  const t2 = createTournamentItem(
+    {
+      name: 'Turnamen B',
+      gameType: 'Kartu Song',
+      scheduledDate: '2026-12-10',
+      prizePool: 'Rp 15.000.000',
+      location: 'Arena B',
+      entryFee: 'Rp 100.000',
+      status: 'open',
+      maxPlayers: 50,
+      initialTableCount: 8,
+      playersPerTable: 5,
+      totalStages: 5,
+      targetMode: 'rounds',
+      targetPoints: 30,
+      targetRounds: 6,
+      whatsappGroupLink: '',
+      createdBy: 'admin_1',
+    },
+    {},
+    1764200123002
+  );
+
+  const store = {
+    activeTournamentId: t1.id,
+    tournaments: [t1, t2],
+  };
 
   // Deleting active tournament switches activeTournamentId to remaining tournament
-  const afterDeleteActive = deleteTournamentFromStore(store, 'season_1');
+  const afterDeleteActive = deleteTournamentFromStore(store, t1.id);
   assert.equal(afterDeleteActive.tournaments.length, 1);
-  assert.equal(afterDeleteActive.activeTournamentId, 'season_2');
+  assert.equal(afterDeleteActive.activeTournamentId, t2.id);
 
-  // Cannot delete the last remaining tournament
-  const afterAttemptLast = deleteTournamentFromStore(afterDeleteActive, 'season_2');
-  assert.equal(afterAttemptLast.tournaments.length, 1);
-  assert.equal(afterAttemptLast.activeTournamentId, 'season_2');
+  // Deleting the final tournament leaves a clean empty store
+  const afterDeleteLast = deleteTournamentFromStore(afterDeleteActive, t2.id);
+  assert.equal(afterDeleteLast.tournaments.length, 0);
+  assert.equal(afterDeleteLast.activeTournamentId, '');
 });
 
 test('mergePublicRegistrationsForAdmin shows all tournamentIds (e.g. season_1) with pending first and upsertApprovedParticipantInRoster promotes to roster', async () => {

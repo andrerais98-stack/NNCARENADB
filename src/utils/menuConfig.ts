@@ -76,11 +76,11 @@ export const HOME_MENU_ITEMS: readonly HomeMenuItem[] = [
 
 export const HERO_SLIDES: readonly HeroSlide[] = [
   {
-    id: 'season-1',
+    id: 'nnc-arena',
     eyebrow: 'NNC ARENA OFFICIAL',
     headlineTop: 'TURNAMEN',
     headlineGold: 'KARTU SONG',
-    ribbon: 'SEASON 1',
+    ribbon: 'NNC ARENA',
     caption: 'Kompetisi resmi Kartu Song dengan sistem bagan & skor real-time.',
   },
   {

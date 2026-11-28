@@ -16,7 +16,7 @@ interface ParticipantsPageProps {
   onAddParticipant: (input: { name: string; whatsapp: string }) => void;
   onUpdateParticipant: (id: string, patch: { name: string; whatsapp: string }) => void;
   onDeleteParticipant: (id: string) => void;
-  onResetDefaultParticipants: () => void;
+  onClearAllParticipants: () => void;
 }
 
 export const ParticipantsPage: React.FC<ParticipantsPageProps> = ({
@@ -24,7 +24,7 @@ export const ParticipantsPage: React.FC<ParticipantsPageProps> = ({
   onAddParticipant,
   onUpdateParticipant,
   onDeleteParticipant,
-  onResetDefaultParticipants,
+  onClearAllParticipants,
 }) => {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -173,22 +173,23 @@ export const ParticipantsPage: React.FC<ParticipantsPageProps> = ({
           {!confirmReset ? (
             <button
               type="button"
+              disabled={approvedParticipants.length === 0}
               onClick={() => setConfirmReset(true)}
-              className="w-full h-10 rounded-lg border border-amber-400/50 bg-[#181B2E] hover:bg-[#242740] text-amber-200 text-xs font-bold uppercase tracking-wider inline-flex items-center justify-center gap-2 transition-colors"
+              className="w-full h-10 rounded-lg border border-red-400/45 bg-red-950/35 hover:bg-red-950/65 text-red-200 text-xs font-bold uppercase tracking-wider inline-flex items-center justify-center gap-2 transition-colors disabled:opacity-45"
             >
               <RotateCcw className="w-4 h-4" />
-              <span>Reset Default Participant</span>
+              <span>Kosongkan Roster</span>
             </button>
           ) : (
             <div className="rounded-lg border border-red-400/60 bg-red-950/60 p-2.5 flex items-center justify-between gap-2">
-              <span className="text-[11px] text-red-100">Reset ke 40 peserta awal?</span>
+              <span className="text-[11px] text-red-100">Hapus semua peserta turnamen ini?</span>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => {
-                    onResetDefaultParticipants();
+                    onClearAllParticipants();
                     setConfirmReset(false);
-                    showToast('Roster dikembalikan ke 40 peserta default.');
+                    showToast('Seluruh peserta di roster telah dikosongkan.');
                   }}
                   className="px-2.5 py-1 rounded bg-red-600 text-white text-[11px] font-bold"
                 >

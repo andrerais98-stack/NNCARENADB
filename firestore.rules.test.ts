@@ -16,6 +16,13 @@ test('firestore.rules enforces default-deny catch-all and rules_version 2', () =
 test('all collections in firebase-blueprint.json have explicit match blocks', () => {
   const collectionPaths = Object.keys(blueprint.firestore);
   for (const collectionPath of collectionPaths) {
+    if (collectionPath === '/tournaments/{tournamentId}/participants/{participantId}') {
+      assert.ok(
+        rulesText.includes('match /participants/{participantId}'),
+        'Missing nested match block for /tournaments/{tournamentId}/participants/{participantId}'
+      );
+      continue;
+    }
     const cleanMatch = collectionPath.replace(/^\//, '');
     assert.ok(
       rulesText.includes(`match /${cleanMatch}`),
@@ -37,6 +44,7 @@ test('all Dirty Dozen defenses exist in firestore.rules', () => {
   assert.ok(rulesText.includes('incoming().createdAt == request.time'));
   assert.ok(rulesText.includes('incoming().updatedAt == request.time'));
   assert.ok(rulesText.includes("existing().status != 'completed'"));
+  assert.ok(rulesText.includes('exists(/databases/$(database)/documents/tournaments/$(tournamentId))'));
   assert.match(
     rulesText,
     /match \/audit_logs\/\{logId\}[\s\S]*allow update: if false;[\s\S]*allow delete: if false;/
@@ -47,10 +55,13 @@ test('zero blanket allow list: if isSignedIn(); rules exist', () => {
   assert.doesNotMatch(rulesText, /allow\s+(read|list)\s*:\s*if\s+isSignedIn\(\)\s*;/);
 });
 
-test('ImgBB image URLs enforce HTTPS and bounded length in firestore.rules', () => {
+test('public read rules and ImgBB HTTPS URL validation are enforced', () => {
   assert.ok(rulesText.includes("data.proofUrl.matches('^https://.+')"));
   assert.ok(rulesText.includes("data.backgroundUrl.matches('^(https://|/assets/).+')"));
   assert.ok(rulesText.includes("data.logoUrl.matches('^(https://|/assets/).+')"));
   assert.ok(rulesText.includes('match /app_settings/{settingId}'));
+  assert.match(rulesText, /match \/tournaments\/\{tournamentId\}[\s\S]*allow read: if true;/);
+  assert.match(rulesText, /match \/participants\/\{participantId\}[\s\S]*allow read: if true;/);
+  assert.match(rulesText, /match \/app_settings\/\{settingId\}[\s\S]*allow read: if true;/);
+  assert.match(rulesText, /match \/app_state\/\{seasonId\}[\s\S]*allow read: if true;/);
 });
-

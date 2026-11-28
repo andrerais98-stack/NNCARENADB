@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { AuthenticatedSession } from '../types/auth';
 import type {
+  AdSlot,
   AppBranding,
   AppSectionId,
   ScreenOrientationMode,
@@ -33,6 +34,7 @@ interface HomeMenuProps {
   session: AuthenticatedSession | null;
   activeSection: AppSectionId;
   branding: AppBranding;
+  adSlots: AdSlot[];
   orientationMode: ScreenOrientationMode;
   onCycleOrientation: () => void;
   onSelectSection: (section: AppSectionId) => void;
@@ -79,6 +81,7 @@ function mapSpriteIdToAppSection(id: HomeSectionId, isAdmin: boolean): AppSectio
 export const HomeMenu: React.FC<HomeMenuProps> = ({
   session,
   branding,
+  adSlots,
   orientationMode,
   onCycleOrientation,
   onSelectSection,
@@ -352,6 +355,54 @@ export const HomeMenu: React.FC<HomeMenuProps> = ({
           </p>
         )}
 
+        {/* Slot Iklan / Sponsor Aktif (Sinkron dari Firestore app_settings/branding) */}
+        {adSlots.some((slot) => slot.active) && (
+          <section aria-label="Sponsor dan informasi mitra" className="w-full">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {adSlots
+                .filter((slot) => slot.active)
+                .map((slot) => {
+                  const content = (
+                    <div className="arena-panel-subtle rounded-xl p-3 border border-amber-400/40 hover:border-[#FCE082] transition-colors flex items-center gap-3 h-full">
+                      {slot.imageUrl && (
+                        <img
+                          src={slot.imageUrl}
+                          alt={slot.title}
+                          referrerPolicy="no-referrer"
+                          className="w-14 h-14 rounded-lg object-cover border border-amber-400/40 shrink-0"
+                        />
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs sm:text-sm font-bold text-[#FCE286] truncate">
+                          {slot.title}
+                        </p>
+                        {slot.subtitle && (
+                          <p className="text-[11px] text-slate-300 line-clamp-2 mt-0.5">
+                            {slot.subtitle}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  );
+
+                  return slot.linkUrl ? (
+                    <a
+                      key={slot.id}
+                      href={slot.linkUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="block"
+                    >
+                      {content}
+                    </a>
+                  ) : (
+                    <div key={slot.id}>{content}</div>
+                  );
+                })}
+            </div>
+          </section>
+        )}
+
         {/* Daftar Turnamen di Menu Utama */}
         <section
           aria-label="Daftar turnamen tersedia"
@@ -380,134 +431,146 @@ export const HomeMenu: React.FC<HomeMenuProps> = ({
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-            {tournaments.map((trn) => {
-              const selected = trn.id === activeTournamentId;
-              const approved = trn.state.participants.filter(
-                (p) => p.status === 'approved'
-              ).length;
-              const isConfirmingDelete = confirmDeleteId === trn.id;
-              const canDelete = tournaments.length > 1;
+          {tournaments.length === 0 ? (
+            <div className="rounded-xl border border-slate-800 bg-[#091224]/85 px-4 py-7 text-center space-y-2">
+              <Trophy className="w-7 h-7 text-slate-500 mx-auto" aria-hidden="true" />
+              <p className="text-sm font-semibold text-slate-200">
+                Belum ada turnamen tersedia di database.
+              </p>
+              <p className="text-xs text-slate-400">
+                {isAdmin
+                  ? 'Klik tombol "Buat Turnamen" di atas untuk menambahkan turnamen baru ke Cloud Firestore.'
+                  : 'Turnamen baru dari panitia akan tampil otomatis secara real-time di halaman ini.'}
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {tournaments.map((trn) => {
+                const selected = trn.id === activeTournamentId;
+                const rosterApproved = trn.state.participants.filter(
+                  (p) => p.status === 'approved'
+                ).length;
+                const approved =
+                  trn.state.participants.length > 0
+                    ? rosterApproved
+                    : (trn.registeredPlayers ?? 0);
+                const isConfirmingDelete = confirmDeleteId === trn.id;
 
-              return (
-                <div
-                  key={trn.id}
-                  className={`rounded-xl border transition-all duration-150 flex flex-col justify-between ${
-                    selected
-                      ? 'bg-amber-500/15 border-[#F5C544] shadow-[0_0_18px_rgba(245,197,68,0.2)]'
-                      : 'bg-[#091224]/90 border-slate-800 hover:border-amber-400/55 hover:bg-[#0D1A33]'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onSelectTournament(trn.id);
-                      setBannerStatus(`Turnamen aktif dipilih: ${trn.name}`);
-                      window.setTimeout(() => setBannerStatus(null), 2600);
-                    }}
-                    aria-pressed={selected}
-                    className="w-full text-left p-3 focus-visible:outline-none"
+                return (
+                  <div
+                    key={trn.id}
+                    className={`rounded-xl border transition-all duration-150 flex flex-col justify-between ${
+                      selected
+                        ? 'bg-amber-500/15 border-[#F5C544] shadow-[0_0_18px_rgba(245,197,68,0.2)]'
+                        : 'bg-[#091224]/90 border-slate-800 hover:border-amber-400/55 hover:bg-[#0D1A33]'
+                    }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-xs sm:text-sm font-bold text-white leading-snug line-clamp-1">
-                        {trn.name}
-                      </span>
-                      {selected && (
-                        <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-[#FCE286] shrink-0">
-                          <Check className="w-3 h-3" aria-hidden="true" />
-                          Aktif
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelectTournament(trn.id);
+                        setBannerStatus(`Turnamen aktif dipilih: ${trn.name}`);
+                        window.setTimeout(() => setBannerStatus(null), 2600);
+                      }}
+                      aria-pressed={selected}
+                      className="w-full text-left p-3 focus-visible:outline-none"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-xs sm:text-sm font-bold text-white leading-snug line-clamp-1">
+                          {trn.name}
                         </span>
-                      )}
-                    </div>
-
-                    <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-300 tabular-nums">
-                      <span className={`font-semibold ${HOME_STATUS_TONE[trn.status]}`}>
-                        {HOME_STATUS_LABEL[trn.status]}
-                      </span>
-                      <span aria-hidden="true" className="text-slate-600">
-                        ·
-                      </span>
-                      <span className="inline-flex items-center gap-1">
-                        <Calendar className="w-3 h-3 text-slate-400" aria-hidden="true" />
-                        {trn.scheduledDate}
-                      </span>
-                    </div>
-
-                    <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-slate-400 tabular-nums">
-                      <span className="truncate text-[#FCE286]/90 font-semibold">
-                        {trn.prizePool}
-                      </span>
-                      <span className="shrink-0">
-                        {approved}/{trn.state.maxPlayers} Pemain
-                      </span>
-                    </div>
-                  </button>
-
-                  {isAdmin && (onEditTournament || onDeleteTournament) && (
-                    <div className="px-3 py-2 border-t border-slate-800/80 flex items-center justify-end gap-1.5">
-                      {isConfirmingDelete && canDelete ? (
-                        <>
-                          <span className="text-[11px] text-red-200 mr-auto">
-                            Hapus turnamen?
+                        {selected && (
+                          <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-[#FCE286] shrink-0">
+                            <Check className="w-3 h-3" aria-hidden="true" />
+                            Aktif
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              onDeleteTournament?.(trn.id);
-                              setConfirmDeleteId(null);
-                              setBannerStatus(`Turnamen "${trn.name}" telah dihapus.`);
-                              window.setTimeout(() => setBannerStatus(null), 2600);
-                            }}
-                            className="h-7 px-2.5 rounded-md bg-red-600 hover:bg-red-500 text-white text-[11px] font-bold"
-                          >
-                            Ya, Hapus
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="h-7 px-2 rounded-md border border-slate-700 text-slate-300 text-[11px] font-semibold"
-                          >
-                            Batal
-                          </button>
-                        </>
-                      ) : (
-                        <>
-                          {onEditTournament && (
+                        )}
+                      </div>
+
+                      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-300 tabular-nums">
+                        <span className={`font-semibold ${HOME_STATUS_TONE[trn.status]}`}>
+                          {HOME_STATUS_LABEL[trn.status]}
+                        </span>
+                        <span aria-hidden="true" className="text-slate-600">
+                          ·
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Calendar className="w-3 h-3 text-slate-400" aria-hidden="true" />
+                          {trn.scheduledDate}
+                        </span>
+                      </div>
+
+                      <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-slate-400 tabular-nums">
+                        <span className="truncate text-[#FCE286]/90 font-semibold">
+                          {trn.prizePool}
+                        </span>
+                        <span className="shrink-0">
+                          {approved}/{trn.state.maxPlayers} Pemain
+                        </span>
+                      </div>
+                    </button>
+
+                    {isAdmin && (onEditTournament || onDeleteTournament) && (
+                      <div className="px-3 py-2 border-t border-slate-800/80 flex items-center justify-end gap-1.5">
+                        {isConfirmingDelete ? (
+                          <>
+                            <span className="text-[11px] text-red-200 mr-auto">
+                              Hapus turnamen?
+                            </span>
                             <button
                               type="button"
-                              onClick={() => onEditTournament(trn.id)}
-                              aria-label={`Edit ${trn.name}`}
-                              className="h-7 px-2.5 rounded-md border border-slate-700 bg-[#0D1830] hover:border-amber-400 text-slate-200 hover:text-[#FCE286] text-[11px] font-semibold inline-flex items-center gap-1 transition-colors"
+                              onClick={() => {
+                                onDeleteTournament?.(trn.id);
+                                setConfirmDeleteId(null);
+                                setBannerStatus(`Turnamen "${trn.name}" telah dihapus.`);
+                                window.setTimeout(() => setBannerStatus(null), 2600);
+                              }}
+                              className="h-7 px-2.5 rounded-md bg-red-600 hover:bg-red-500 text-white text-[11px] font-bold"
                             >
-                              <Edit3 className="w-3 h-3" aria-hidden="true" />
-                              <span>Edit</span>
+                              Ya, Hapus
                             </button>
-                          )}
-                          {onDeleteTournament && (
                             <button
                               type="button"
-                              disabled={!canDelete}
-                              onClick={() => setConfirmDeleteId(trn.id)}
-                              aria-label={`Hapus ${trn.name}`}
-                              title={
-                                canDelete
-                                  ? `Hapus ${trn.name}`
-                                  : 'Minimal 1 turnamen harus tersedia'
-                              }
-                              className="h-7 px-2.5 rounded-md border border-red-500/40 bg-red-950/50 hover:bg-red-900/75 text-red-200 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors disabled:opacity-35 disabled:cursor-not-allowed"
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="h-7 px-2 rounded-md border border-slate-700 text-slate-300 text-[11px] font-semibold"
                             >
-                              <Trash2 className="w-3 h-3" aria-hidden="true" />
-                              <span>Hapus</span>
+                              Batal
                             </button>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+                          </>
+                        ) : (
+                          <>
+                            {onEditTournament && (
+                              <button
+                                type="button"
+                                onClick={() => onEditTournament(trn.id)}
+                                aria-label={`Edit ${trn.name}`}
+                                className="h-7 px-2.5 rounded-md border border-slate-700 bg-[#0D1830] hover:border-amber-400 text-slate-200 hover:text-[#FCE286] text-[11px] font-semibold inline-flex items-center gap-1 transition-colors"
+                              >
+                                <Edit3 className="w-3 h-3" aria-hidden="true" />
+                                <span>Edit</span>
+                              </button>
+                            )}
+                            {onDeleteTournament && (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(trn.id)}
+                                aria-label={`Hapus ${trn.name}`}
+                                title={`Hapus ${trn.name}`}
+                                className="h-7 px-2.5 rounded-md border border-red-500/40 bg-red-950/50 hover:bg-red-900/75 text-red-200 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors"
+                              >
+                                <Trash2 className="w-3 h-3" aria-hidden="true" />
+                                <span>Hapus</span>
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </section>
 
         {/* 6-Card Menu Grid matching desain-menu */}

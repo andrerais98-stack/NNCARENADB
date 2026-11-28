@@ -38,7 +38,7 @@ test('getSpriteBackgroundPosition maps 3x2 sprite grid coordinates accurately', 
 test('HERO_SLIDES and carousel wrapping work deterministically', () => {
   assert.equal(HERO_SLIDES.length, 3);
   assert.equal(HERO_SLIDES[0].headlineGold, 'KARTU SONG');
-  assert.equal(HERO_SLIDES[0].ribbon, 'SEASON 1');
+  assert.equal(HERO_SLIDES[0].ribbon, 'NNC ARENA');
   assert.equal(getNextSlideIndex(0, 3), 1);
   assert.equal(getNextSlideIndex(2, 3), 0);
 });

@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { AuthenticatedSession } from '../types/auth';
 import type {
+  AdSlot,
   AppBranding,
   KartuSongState,
   ManagedAdminAccount,
@@ -28,8 +29,10 @@ interface SettingsPageProps {
   session: AuthenticatedSession;
   state: KartuSongState;
   orientationMode: ScreenOrientationMode;
+  adSlots: AdSlot[];
   onSetOrientationMode: (mode: ScreenOrientationMode) => void;
   onUpdateBranding: (next: AppBranding) => void | Promise<void>;
+  onUpdateAdSlots: (nextSlots: AdSlot[]) => void | Promise<void>;
   onCreateAdminAccount: (account: ManagedAdminAccount) => void;
   onUpdateAdminAccount: (id: string, patch: Partial<ManagedAdminAccount>) => void;
   onDeleteAdminAccount: (id: string) => void;
@@ -42,8 +45,10 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   session,
   state,
   orientationMode,
+  adSlots,
   onSetOrientationMode,
   onUpdateBranding,
+  onUpdateAdSlots,
   onCreateAdminAccount,
   onUpdateAdminAccount,
   onDeleteAdminAccount,
@@ -59,6 +64,14 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
   const [newAdminPassword, setNewAdminPassword] = useState('');
   const [adminError, setAdminError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  // Ad Slot creation state
+  const [adTitle, setAdTitle] = useState('');
+  const [adSubtitle, setAdSubtitle] = useState('');
+  const [adLinkUrl, setAdLinkUrl] = useState('');
+  const [adImageUrl, setAdImageUrl] = useState<string | undefined>(undefined);
+  const [uploadingAdImage, setUploadingAdImage] = useState(false);
+  const [adError, setAdError] = useState<string | null>(null);
 
   // Edit existing admin
   const [editingAccountId, setEditingAccountId] = useState<string | null>(null);
@@ -131,6 +144,67 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
       setUploadingField((prev) => ({ ...prev, [field]: false }));
       e.target.value = '';
     }
+  };
+
+  const handleAdImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAdError(null);
+    setUploadingAdImage(true);
+    try {
+      const result = await uploadImageToImgbb(file, {
+        maxSizeBytes: 5 * 1024 * 1024,
+      });
+      setAdImageUrl(result.url);
+    } catch (err) {
+      setAdError(
+        err instanceof Error
+          ? err.message
+          : 'Gagal mengunggah gambar slot iklan ke ImgBB.'
+      );
+    } finally {
+      setUploadingAdImage(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleAddAdSlot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdError(null);
+    if (uploadingAdImage) {
+      setAdError('Tunggu hingga proses unggah gambar selesai.');
+      return;
+    }
+    if (adSlots.length >= 6) {
+      setAdError('Maksimal 6 slot iklan dapat disimpan.');
+      return;
+    }
+    const cleanTitle = adTitle.trim();
+    if (cleanTitle.length < 2) {
+      setAdError('Judul slot iklan minimal 2 karakter.');
+      return;
+    }
+    const cleanLink = adLinkUrl.trim();
+    if (cleanLink && !/^https:\/\/.+/.test(cleanLink)) {
+      setAdError('Tautan iklan harus diawali dengan https://');
+      return;
+    }
+
+    const newSlot: AdSlot = {
+      id: `ad-${Date.now()}`,
+      title: cleanTitle.slice(0, 60),
+      subtitle: adSubtitle.trim().slice(0, 120),
+      ...(adImageUrl ? { imageUrl: adImageUrl } : {}),
+      ...(cleanLink ? { linkUrl: cleanLink.slice(0, 300) } : {}),
+      active: true,
+    };
+
+    await onUpdateAdSlots([...adSlots, newSlot]);
+    setAdTitle('');
+    setAdSubtitle('');
+    setAdLinkUrl('');
+    setAdImageUrl(undefined);
+    flashNotice('Slot iklan berhasil disimpan dan disinkronkan ke semua perangkat.');
   };
 
   const handleCreateAdmin = (e: React.FormEvent) => {
@@ -463,7 +537,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
               Rotasi Tampilan Layar
             </h2>
             <p className="text-xs text-slate-300 mt-0.5">
-              Ubah orientasi aplikasi untuk kenyamanan tampilan HP maupun layar lebar.
+              Ubah orientasi aplikasi (disinkronkan otomatis ke Firestore untuk semua perangkat).
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -502,6 +576,171 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
           </button>
         </section>
       </div>
+
+      {/* Row 2.5: Slot Iklan / Sponsor Manager (Synced via Firestore app_settings/branding) */}
+      <section className="arena-panel rounded-2xl p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="text-sm font-bold text-[#FCE286] uppercase tracking-wider inline-flex items-center gap-2">
+              <ImageIcon className="w-4 h-4 text-[#F5C544]" />
+              Slot Iklan &amp; Sponsor ({adSlots.length}/6)
+            </h2>
+            <p className="text-xs text-slate-300 mt-0.5">
+              Kelola banner iklan atau sponsor yang tampil otomatis di halaman utama seluruh perangkat.
+            </p>
+          </div>
+        </div>
+
+        {adError && (
+          <div
+            role="alert"
+            className="rounded-lg border border-red-500/45 bg-red-950/50 px-3 py-2 text-xs text-red-200"
+          >
+            {adError}
+          </div>
+        )}
+
+        <form
+          onSubmit={handleAddAdSlot}
+          className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end"
+        >
+          <div className="md:col-span-3">
+            <label className="block text-[11px] text-slate-300 mb-1">Judul Sponsor / Iklan *</label>
+            <input
+              type="text"
+              maxLength={60}
+              value={adTitle}
+              onChange={(e) => setAdTitle(e.target.value)}
+              placeholder="Contoh: Sponsor Resmi Arena"
+              className="w-full h-9 rounded-lg bg-[#091224] border border-amber-400/45 px-2.5 text-xs text-white"
+            />
+          </div>
+          <div className="md:col-span-3">
+            <label className="block text-[11px] text-slate-300 mb-1">Keterangan Singkat</label>
+            <input
+              type="text"
+              maxLength={120}
+              value={adSubtitle}
+              onChange={(e) => setAdSubtitle(e.target.value)}
+              placeholder="Promo / info sponsor..."
+              className="w-full h-9 rounded-lg bg-[#091224] border border-amber-400/45 px-2.5 text-xs text-white"
+            />
+          </div>
+          <div className="md:col-span-2">
+            <label className="block text-[11px] text-slate-300 mb-1">Link Tujuan (Opsional)</label>
+            <input
+              type="url"
+              maxLength={300}
+              value={adLinkUrl}
+              onChange={(e) => setAdLinkUrl(e.target.value)}
+              placeholder="https://..."
+              className="w-full h-9 rounded-lg bg-[#091224] border border-amber-400/45 px-2.5 text-xs text-white"
+            />
+          </div>
+          <div className="md:col-span-2">
+            <label className="block text-[11px] text-slate-300 mb-1">Gambar (ImgBB)</label>
+            <label
+              className={`h-9 px-2.5 rounded-lg border border-amber-400/55 bg-[#0F1C36] text-amber-200 text-xs font-semibold inline-flex items-center justify-center gap-1.5 w-full ${
+                uploadingAdImage ? 'opacity-70 cursor-wait pointer-events-none' : 'hover:bg-[#192B52] cursor-pointer'
+              }`}
+            >
+              {uploadingAdImage ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                  <span className="truncate">Mengunggah gambar...</span>
+                </>
+              ) : adImageUrl ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                  <span className="truncate">Gambar Siap</span>
+                </>
+              ) : (
+                <>
+                  <Upload className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span className="truncate">Upload Banner</span>
+                </>
+              )}
+              <input
+                type="file"
+                accept="image/*"
+                disabled={uploadingAdImage}
+                onChange={handleAdImageUpload}
+                className="sr-only"
+              />
+            </label>
+          </div>
+          <div className="md:col-span-2">
+            <button
+              type="submit"
+              disabled={uploadingAdImage || adSlots.length >= 6}
+              className="gold-cta-button w-full h-9 rounded-lg text-[#0A0E19] text-xs font-extrabold disabled:opacity-50"
+            >
+              Tambah Slot
+            </button>
+          </div>
+        </form>
+
+        {adSlots.length === 0 ? (
+          <p className="text-xs text-slate-400 bg-[#091224]/80 border border-slate-800 rounded-xl p-3.5">
+            Belum ada slot iklan aktif. Tambahkan slot iklan di atas untuk menampilkannya di beranda semua perangkat.
+          </p>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {adSlots.map((slot) => (
+              <div
+                key={slot.id}
+                className="rounded-xl border border-amber-400/35 bg-[#091224]/90 p-3 flex items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {slot.imageUrl && (
+                    <img
+                      src={slot.imageUrl}
+                      alt={slot.title}
+                      referrerPolicy="no-referrer"
+                      className="w-12 h-12 rounded-lg object-cover border border-amber-400/40 shrink-0"
+                    />
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-white truncate">{slot.title}</p>
+                    {slot.subtitle && (
+                      <p className="text-[11px] text-slate-400 truncate">{slot.subtitle}</p>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onUpdateAdSlots(
+                        adSlots.map((s) =>
+                          s.id === slot.id ? { ...s, active: !s.active } : s
+                        )
+                      )
+                    }
+                    className={`px-2 py-1 rounded text-[10px] font-bold ${
+                      slot.active
+                        ? 'bg-emerald-800/80 text-emerald-100'
+                        : 'bg-slate-800 text-slate-400'
+                    }`}
+                  >
+                    {slot.active ? 'Aktif' : 'Nonaktif'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onUpdateAdSlots(adSlots.filter((s) => s.id !== slot.id))
+                    }
+                    aria-label={`Hapus slot ${slot.title}`}
+                    className="p-1.5 rounded bg-red-700/85 hover:bg-red-600 text-white"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Row 3: Account Security — Edit Own ID/Password + Super Admin Admin-ID Manager (ZERO Gmail!) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">

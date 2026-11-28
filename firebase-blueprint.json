@@ -31,9 +31,26 @@
       },
       "required": ["uid", "email", "username", "role", "active", "grantedBy", "createdAt", "updatedAt"]
     },
+    "ManagedAdminAccount": {
+      "title": "ManagedAdminAccount",
+      "description": "Committee admin credentials managed exclusively by Super Admin in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminId": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-zA-Z0-9_.-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "passwordHash": { "type": "string", "minLength": 4, "maxLength": 128 },
+        "role": { "type": "string", "enum": ["admin", "super_admin"] },
+        "active": { "type": "boolean" },
+        "createdAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "adminId", "displayName", "passwordHash", "role", "active", "createdAtMs", "createdAt", "updatedAt"]
+    },
     "Tournament": {
       "title": "Tournament",
-      "description": "Card tournament schedule, seat capacity, prize pool, and operational status.",
+      "description": "Card tournament schedule, seat capacity, prize pool, bank accounts, WhatsApp group link, branding URLs, and operational status stored in Firestore.",
       "type": "object",
       "properties": {
         "name": { "type": "string", "minLength": 3, "maxLength": 100 },
@@ -43,11 +60,41 @@
         "prizePool": { "type": "string", "minLength": 1, "maxLength": 40 },
         "status": { "type": "string", "enum": ["open", "ongoing", "completed"] },
         "scheduledDate": { "type": "string", "minLength": 4, "maxLength": 30 },
+        "location": { "type": "string", "maxLength": 80 },
+        "entryFee": { "type": "string", "maxLength": 40 },
+        "whatsappGroupLink": { "type": "string", "maxLength": 300 },
+        "activeBankCount": { "type": "integer" },
+        "logoUrl": { "type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^(https://|/assets/).+" },
+        "backgroundUrl": { "type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^(https://|/assets/).+" },
+        "logoOpacity": { "type": "number" },
+        "backgroundOpacity": { "type": "number" },
         "createdBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["name", "gameType", "maxPlayers", "registeredPlayers", "prizePool", "status", "scheduledDate", "createdBy", "createdAt", "updatedAt"]
+    },
+    "TournamentParticipant": {
+      "title": "TournamentParticipant",
+      "description": "Official approved participant in a tournament's REGISTER ROSTER subcollection synced real-time to all devices.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "team": { "type": "string", "maxLength": 60 },
+        "whatsapp": { "type": "string", "minLength": 8, "maxLength": 24, "pattern": "^[0-9+\\-\\s]+$" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "expired"] },
+        "proofUrl": { "type": "string", "minLength": 10, "maxLength": 2048, "pattern": "^https://.+" },
+        "tournamentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "source": { "type": "string", "enum": ["public_registration", "roster"] },
+        "registeredAtMs": { "type": "integer" },
+        "expiresAtMs": { "type": "integer" },
+        "waGroupInvited": { "type": "boolean" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "team", "whatsapp", "status", "tournamentId", "registeredAtMs", "expiresAtMs", "updatedBy", "updatedAt"]
     },
     "AuditLog": {
       "title": "AuditLog",
@@ -83,13 +130,15 @@
     },
     "AppBrandingSettings": {
       "title": "AppBrandingSettings",
-      "description": "Publicly readable application display settings (top-left logo URL, background image URL, and opacity controls) stored via ImgBB URLs.",
+      "description": "Publicly readable application display settings (top-left logo URL, background image URL, opacity controls, ad slots, and screen orientation mode) stored via ImgBB URLs.",
       "type": "object",
       "properties": {
         "backgroundUrl": { "type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^(https://|/assets/).+" },
         "backgroundOpacity": { "type": "number" },
         "logoUrl": { "type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^(https://|/assets/).+" },
         "logoOpacity": { "type": "number" },
+        "orientationMode": { "type": "string", "enum": ["auto", "landscape", "portrait"] },
+        "adSlots": { "type": "array" },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -97,11 +146,12 @@
     },
     "SeasonState": {
       "title": "SeasonState",
-      "description": "Publicly readable tournament configuration, approved roster, rolling brackets, livescores, and branding.",
+      "description": "Publicly readable tournament configuration, approved roster, rolling brackets, livescores, wildcard standings, champion summaries, and branding.",
       "type": "object",
       "properties": {
         "seasonTitle": { "type": "string", "minLength": 2, "maxLength": 100 },
         "maxPlayers": { "type": "integer" },
+        "activeStageIndex": { "type": "integer" },
         "whatsappGroupLink": { "type": "string", "maxLength": 300 },
         "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -118,9 +168,17 @@
       "schema": { "$ref": "#/entities/AdminRecord" },
       "description": "Authoritative Admin and Super Admin RBAC registry."
     },
+    "/managed_admins/{accountId}": {
+      "schema": { "$ref": "#/entities/ManagedAdminAccount" },
+      "description": "Committee admin accounts managed strictly by Super Admin."
+    },
     "/tournaments/{tournamentId}": {
       "schema": { "$ref": "#/entities/Tournament" },
-      "description": "Managed card tournaments."
+      "description": "Publicly readable catalog of managed card tournaments."
+    },
+    "/tournaments/{tournamentId}/participants/{participantId}": {
+      "schema": { "$ref": "#/entities/TournamentParticipant" },
+      "description": "Official tournament participant roster synced real-time across all devices."
     },
     "/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
@@ -132,11 +190,11 @@
     },
     "/app_settings/{settingId}": {
       "schema": { "$ref": "#/entities/AppBrandingSettings" },
-      "description": "Global display branding settings (logo and background ImgBB URLs)."
+      "description": "Global display branding settings (logo, background, opacity, ad slots, and screen rotation)."
     },
     "/app_state/{seasonId}": {
       "schema": { "$ref": "#/entities/SeasonState" },
-      "description": "Published tournament roster, brackets, livescore, bank settings, and visual branding."
+      "description": "Published tournament brackets, livescore, wildcard, champion summaries, bank settings, and visual branding."
     }
   }
 }

@@ -144,7 +144,23 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
     [adminQueueParticipants]
   );
 
-  const activeBanks = state.bankAccounts.slice(0, Math.max(1, Math.min(5, state.activeBankCount)));
+  const safeBankCount = Math.max(1, Math.min(5, state.activeBankCount || 1));
+  const editableBanks: BankAccount[] = useMemo(
+    () =>
+      Array.from({ length: safeBankCount }, (_, idx) => {
+        const existing = state.bankAccounts[idx];
+        return (
+          existing ?? {
+            id: `bank-${idx + 1}`,
+            bankName: 'BCA',
+            accountNumber: '',
+            accountHolder: '',
+          }
+        );
+      }),
+    [safeBankCount, state.bankAccounts]
+  );
+  const activeBanks = editableBanks.filter((b) => b.accountNumber.trim().length > 0);
   const quotaPct = Math.min(100, Math.round((approvedPlayers.length / state.maxPlayers) * 100));
   const isQuotaFull = approvedPlayers.length >= state.maxPlayers;
 
@@ -202,6 +218,10 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
     }
     if (trimmedWa.replace(/[^0-9]/g, '').length < 9) {
       setPubError('Masukkan nomor WhatsApp yang valid (minimal 9 digit).');
+      return;
+    }
+    if (!activeTournamentId) {
+      setPubError('Belum ada turnamen aktif untuk pendaftaran. Tunggu panitia membuka turnamen.');
       return;
     }
     if (isQuotaFull) {
@@ -312,14 +332,20 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
     field: keyof BankAccount,
     value: string
   ) => {
-    const next = state.bankAccounts.map((acc, i) =>
-      i === idx
-        ? {
-            ...acc,
-            [field]: field === 'bankName' ? (value as BankType) : value,
-          }
-        : acc
-    );
+    const length = Math.max(safeBankCount, state.bankAccounts.length, idx + 1);
+    const next: BankAccount[] = Array.from({ length }, (_, i) => {
+      const base: BankAccount = state.bankAccounts[i] ?? {
+        id: `bank-${i + 1}`,
+        bankName: 'BCA',
+        accountNumber: '',
+        accountHolder: '',
+      };
+      if (i !== idx) return base;
+      return {
+        ...base,
+        [field]: field === 'bankName' ? (value as BankType) : value,
+      };
+    });
     onUpdateRegistrationSettings({ bankAccounts: next });
   };
 
@@ -547,7 +573,7 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
 
                   <button
                     type="submit"
-                    disabled={isQuotaFull || uploadingProof || submittingPublic}
+                    disabled={!activeTournamentId || isQuotaFull || uploadingProof || submittingPublic}
                     className="gold-cta-button w-full h-12 rounded-xl text-[#0A0E19] font-extrabold text-sm tracking-[0.14em] uppercase inline-flex items-center justify-center gap-2 disabled:opacity-50"
                   >
                     {uploadingProof ? (
@@ -560,6 +586,8 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
                         <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
                         <span>Mengirim registrasi...</span>
                       </>
+                    ) : !activeTournamentId ? (
+                      <span>BELUM ADA TURNAMEN AKTIF</span>
                     ) : (
                       <>
                         <Send className="w-4 h-4" aria-hidden="true" />
@@ -603,44 +631,52 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
                 </h2>
                 <p className="text-xs text-slate-300">Transfer ke Rekening Resmi Panitia:</p>
                 <div className="space-y-2.5">
-                  {activeBanks.map((bank) => (
-                    <div
-                      key={bank.id}
-                      className="rounded-xl border border-amber-400/40 bg-[#091225]/90 p-3 flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="px-2 py-0.5 rounded bg-blue-900/80 border border-blue-400/50 text-[11px] font-extrabold text-blue-100">
-                            {bank.bankName}
-                          </span>
-                          <span className="font-mono text-sm font-bold text-white truncate">
-                            {bank.accountNumber}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-300 mt-1">
-                          a.n. <strong className="text-amber-200">{bank.accountHolder}</strong>
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleCopyAccount(bank)}
-                        aria-label={`Salin nomor rekening ${bank.bankName}`}
-                        className="shrink-0 h-8 px-2.5 rounded-lg border border-amber-400/45 bg-[#121F3B] hover:bg-[#1C2F57] text-amber-200 text-xs inline-flex items-center gap-1"
-                      >
-                        {copiedBankId === bank.id ? (
-                          <>
-                            <Check className="w-3.5 h-3.5 text-emerald-400" />
-                            <span>Disalin</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3.5 h-3.5" />
-                            <span>Salin</span>
-                          </>
-                        )}
-                      </button>
+                  {activeBanks.length === 0 ? (
+                    <div className="rounded-xl border border-slate-800 bg-[#091225]/90 p-3.5 text-xs text-slate-400">
+                      Rekening pembayaran belum diatur oleh panitia untuk turnamen ini.
                     </div>
-                  ))}
+                  ) : (
+                    activeBanks.map((bank) => (
+                      <div
+                        key={bank.id}
+                        className="rounded-xl border border-amber-400/40 bg-[#091225]/90 p-3 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="px-2 py-0.5 rounded bg-blue-900/80 border border-blue-400/50 text-[11px] font-extrabold text-blue-100">
+                              {bank.bankName}
+                            </span>
+                            <span className="font-mono text-sm font-bold text-white truncate">
+                              {bank.accountNumber}
+                            </span>
+                          </div>
+                          {bank.accountHolder.trim() && (
+                            <p className="text-[11px] text-slate-300 mt-1">
+                              a.n. <strong className="text-amber-200">{bank.accountHolder}</strong>
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyAccount(bank)}
+                          aria-label={`Salin nomor rekening ${bank.bankName}`}
+                          className="shrink-0 h-8 px-2.5 rounded-lg border border-amber-400/45 bg-[#121F3B] hover:bg-[#1C2F57] text-amber-200 text-xs inline-flex items-center gap-1"
+                        >
+                          {copiedBankId === bank.id ? (
+                            <>
+                              <Check className="w-3.5 h-3.5 text-emerald-400" />
+                              <span>Disalin</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3.5 h-3.5" />
+                              <span>Salin</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    ))
+                  )}
                 </div>
               </div>
 
@@ -1197,7 +1233,7 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
               </div>
 
               <div className="space-y-2.5">
-                {state.bankAccounts.slice(0, state.activeBankCount).map((bank, idx) => (
+                {editableBanks.map((bank, idx) => (
                   <div
                     key={bank.id}
                     className="rounded-xl border border-slate-700/80 bg-[#091224]/90 p-3 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end"
@@ -1223,10 +1259,11 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
                       <input
                         type="text"
                         value={bank.accountNumber}
+                        placeholder="Masukkan nomor rekening..."
                         onChange={(e) =>
                           handleBankFieldChange(idx, 'accountNumber', e.target.value)
                         }
-                        className="w-full h-9 rounded-lg bg-[#0F1B33] border border-slate-700 px-2.5 text-xs font-mono text-white"
+                        className="w-full h-9 rounded-lg bg-[#0F1B33] border border-slate-700 px-2.5 text-xs font-mono text-white placeholder:text-slate-500"
                       />
                     </div>
                     <div className="sm:col-span-4">
@@ -1234,10 +1271,11 @@ export const RegistrationPage: React.FC<RegistrationPageProps> = ({
                       <input
                         type="text"
                         value={bank.accountHolder}
+                        placeholder="Nama pemilik rekening"
                         onChange={(e) =>
                           handleBankFieldChange(idx, 'accountHolder', e.target.value)
                         }
-                        className="w-full h-9 rounded-lg bg-[#0F1B33] border border-slate-700 px-2.5 text-xs text-white"
+                        className="w-full h-9 rounded-lg bg-[#0F1B33] border border-slate-700 px-2.5 text-xs text-white placeholder:text-slate-500"
                       />
                     </div>
                   </div>

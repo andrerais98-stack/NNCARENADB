@@ -113,6 +113,15 @@ export interface AppBranding {
   logoOpacity: number; // 0.2..1
 }
 
+export interface AdSlot {
+  id: string;
+  title: string;
+  subtitle: string;
+  imageUrl?: string;
+  linkUrl?: string;
+  active: boolean;
+}
+
 export interface ManagedAdminAccount {
   id: string;
   adminId: string;
@@ -157,6 +166,7 @@ export interface TournamentItem {
   location: string;
   entryFee: string;
   status: TournamentLifecycleStatus;
+  registeredPlayers?: number;
   createdBy: string;
   createdAtMs: number;
   updatedAtMs: number;
@@ -179,7 +189,6 @@ export interface CreateTournamentInput {
   targetPoints: number;
   targetRounds: number;
   whatsappGroupLink: string;
-  seedSampleParticipants: boolean;
   createdBy: string;
 }
 

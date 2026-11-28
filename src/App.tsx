@@ -14,16 +14,15 @@ import {
   doc,
   getDoc,
   onSnapshot,
-  query,
   serverTimestamp,
   setDoc,
   updateDoc,
-  where,
 } from 'firebase/firestore';
 import { Loader2 } from 'lucide-react';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
 import type { AdminRole, AuthenticatedSession } from './types/auth';
 import type {
+  AdSlot,
   AppBranding,
   AppSectionId,
   BankAccount,
@@ -47,7 +46,8 @@ import {
 } from './utils/validation';
 import {
   applyScorePresetWithSwap,
-  buildDefaultParticipants,
+  buildDefaultBranding,
+  buildEmptyKartuSongState,
   buildInitialMultiTournamentStore,
   clampMaxPlayers,
   computeRoundQualificationAndWildcards,
@@ -72,21 +72,6 @@ import { RegistrationPage } from './components/RegistrationPage';
 import { SettingsPage } from './components/SettingsPage';
 import { TournamentCreatePage } from './components/TournamentCreatePage';
 
-const ROLE_STORAGE_KEY = 'tk_selected_role';
-const LOCAL_ADMIN_SESSION_KEY = 'tk_local_admin_session_v1';
-
-function getInitialRole(): AdminRole {
-  try {
-    const saved = window.sessionStorage.getItem(ROLE_STORAGE_KEY);
-    if (saved === 'super_admin' || saved === 'admin') {
-      return saved;
-    }
-  } catch {
-    // Ignore storage access errors
-  }
-  return 'admin';
-}
-
 function getQueryParam(key: string): string | null {
   try {
     return new URLSearchParams(window.location.search).get(key);
@@ -99,16 +84,122 @@ function loadInitialStore(): MultiTournamentStore {
   return buildInitialMultiTournamentStore();
 }
 
-function loadLocalAdminSession(): AuthenticatedSession | null {
-  try {
-    const raw = window.sessionStorage.getItem(LOCAL_ADMIN_SESSION_KEY);
-    if (raw) {
-      return JSON.parse(raw) as AuthenticatedSession;
+function sanitizeFirestoreMediaUrl(raw: unknown, fallback: string): string {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.length >= 1 && trimmed.length <= 2048 && /^(https:\/\/|\/assets\/).+/.test(trimmed)) {
+      return trimmed;
     }
-  } catch {
-    // Ignore storage access errors
   }
-  return null;
+  return fallback;
+}
+
+function clampOpacity(raw: unknown, fallback: number): number {
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    return Math.min(1, Math.max(0.1, raw));
+  }
+  return fallback;
+}
+
+function sanitizeAdSlots(raw: unknown): AdSlot[] {
+  if (!Array.isArray(raw)) return [];
+  const cleaned: AdSlot[] = [];
+  for (const entry of raw.slice(0, 6)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const id = typeof obj.id === 'string' && obj.id.trim() ? obj.id.trim().slice(0, 64) : `ad-${cleaned.length + 1}`;
+    const title = typeof obj.title === 'string' ? obj.title.trim().slice(0, 60) : '';
+    if (title.length < 1) continue;
+    const subtitle = typeof obj.subtitle === 'string' ? obj.subtitle.trim().slice(0, 120) : '';
+    const imageUrl = isSafeHttpsImageUrl(obj.imageUrl) ? obj.imageUrl.slice(0, 2048) : undefined;
+    const linkUrl =
+      typeof obj.linkUrl === 'string' && /^https:\/\/.+/.test(obj.linkUrl.trim())
+        ? obj.linkUrl.trim().slice(0, 300)
+        : undefined;
+    const active = typeof obj.active === 'boolean' ? obj.active : true;
+    cleaned.push({
+      id,
+      title,
+      subtitle,
+      ...(imageUrl ? { imageUrl } : {}),
+      ...(linkUrl ? { linkUrl } : {}),
+      active,
+    });
+  }
+  return cleaned;
+}
+
+function sanitizeWhatsappForFirestore(raw: string): string {
+  const cleaned = raw.replace(/[^0-9+\-\s]/g, '').trim().slice(0, 24);
+  if (cleaned.length >= 8) return cleaned;
+  return cleaned.padEnd(8, '0');
+}
+
+function buildParticipantDocPayload(
+  participant: Participant,
+  tournamentId: string,
+  actorUid: string
+): Record<string, unknown> {
+  const safeName = participant.name.trim().slice(0, 80);
+  const safeTeam = (participant.team || 'INDEPENDEN').trim().slice(0, 60);
+  const payload: Record<string, unknown> = {
+    id: participant.id,
+    name: safeName.length >= 2 ? safeName : `${safeName}_`,
+    team: safeTeam,
+    whatsapp: sanitizeWhatsappForFirestore(participant.whatsapp),
+    status: participant.status,
+    tournamentId,
+    source: participant.source === 'public_registration' ? 'public_registration' : 'roster',
+    registeredAtMs: Math.max(0, Math.trunc(participant.registeredAtMs || Date.now())),
+    expiresAtMs: Math.max(1, Math.trunc(participant.expiresAtMs || Date.now() + PAYMENT_DURATION_MS)),
+    waGroupInvited: Boolean(participant.waGroupInvited),
+    updatedBy: actorUid,
+    updatedAt: serverTimestamp(),
+  };
+  if (isSafeHttpsImageUrl(participant.proofUrl)) {
+    payload.proofUrl = participant.proofUrl.slice(0, 2048);
+  }
+  return payload;
+}
+
+function buildTournamentFirestoreFields(tournament: TournamentItem): Record<string, unknown> {
+  const defaults = buildDefaultBranding();
+  const maxPlayers = clampMaxPlayers(tournament.state.maxPlayers);
+  const approvedCount = tournament.state.participants.filter(
+    (p) => p.status === 'approved'
+  ).length;
+  const effectiveRegistered =
+    tournament.state.participants.length > 0
+      ? approvedCount
+      : (tournament.registeredPlayers ?? 0);
+  const todayIso = new Date().toISOString().slice(0, 10);
+
+  return {
+    name: tournament.name.trim().slice(0, 100),
+    gameType: tournament.gameType,
+    maxPlayers,
+    registeredPlayers: Math.max(0, Math.min(Math.trunc(effectiveRegistered), maxPlayers)),
+    prizePool: (tournament.prizePool.trim() || '-').slice(0, 40),
+    status: tournament.status,
+    scheduledDate: (tournament.scheduledDate.trim() || todayIso).slice(0, 30),
+    location: tournament.location.trim().slice(0, 80),
+    entryFee: tournament.entryFee.trim().slice(0, 40),
+    whatsappGroupLink: tournament.state.whatsappGroupLink.trim().slice(0, 300),
+    bankAccounts: tournament.state.bankAccounts.slice(0, 5),
+    activeBankCount: Math.max(1, Math.min(5, Math.trunc(tournament.state.activeBankCount || 2))),
+    logoUrl: sanitizeFirestoreMediaUrl(tournament.state.branding.logoUrl, defaults.logoUrl),
+    backgroundUrl: sanitizeFirestoreMediaUrl(
+      tournament.state.branding.backgroundUrl,
+      defaults.backgroundUrl
+    ),
+    logoOpacity: clampOpacity(tournament.state.branding.logoOpacity, defaults.logoOpacity),
+    backgroundOpacity: clampOpacity(
+      tournament.state.branding.backgroundOpacity,
+      defaults.backgroundOpacity
+    ),
+    bracketConfig: tournament.state.bracketConfig,
+    livescoreSettings: tournament.state.livescoreSettings,
+  };
 }
 
 const VALID_SECTIONS: readonly AppSectionId[] = [
@@ -132,10 +223,10 @@ function getInitialSection(): AppSectionId {
 }
 
 export default function App() {
-  const [selectedRole, setSelectedRole] = useState<AdminRole>(getInitialRole);
+  const [selectedRole, setSelectedRole] = useState<AdminRole>('admin');
   const selectedRoleRef = useRef<AdminRole>(selectedRole);
   const [authReady, setAuthReady] = useState(false);
-  const [session, setSession] = useState<AuthenticatedSession | null>(loadLocalAdminSession);
+  const [session, setSession] = useState<AuthenticatedSession | null>(null);
   const [previewActive, setPreviewActive] = useState<boolean>(
     () => getQueryParam('autostart') === '1'
   );
@@ -143,16 +234,38 @@ export default function App() {
   const [activeSection, setActiveSection] = useState<AppSectionId>(getInitialSection);
   const [selectedLivescoreTable, setSelectedLivescoreTable] = useState<number>(1);
   const [editingTournamentId, setEditingTournamentId] = useState<string | null>(null);
-  const deletedTournamentIdsRef = useRef<Set<string>>(new Set());
   const brandingSyncTimerRef = useRef<number | null>(null);
+  const regSettingsSyncTimerRef = useRef<number | null>(null);
   const [orientationMode, setOrientationMode] = useState<ScreenOrientationMode>('auto');
+  const orientationModeRef = useRef<ScreenOrientationMode>(orientationMode);
+  orientationModeRef.current = orientationMode;
+  const [adSlots, setAdSlots] = useState<AdSlot[]>([]);
+  const adSlotsRef = useRef<AdSlot[]>(adSlots);
+  adSlotsRef.current = adSlots;
+  const [managedAdmins, setManagedAdmins] = useState<ManagedAdminAccount[]>([]);
+  const managedAdminsRef = useRef<ManagedAdminAccount[]>(managedAdmins);
+  managedAdminsRef.current = managedAdmins;
+  const [globalBranding, setGlobalBranding] = useState<AppBranding>(buildDefaultBranding);
+  const globalBrandingRef = useRef<AppBranding>(globalBranding);
+  globalBrandingRef.current = globalBranding;
   const [store, setStore] = useState<MultiTournamentStore>(loadInitialStore);
   const [cloudPublicRegistrations, setCloudPublicRegistrations] = useState<Participant[]>([]);
   const [cloudStatus, setCloudStatus] = useState<string>('Sinkronisasi Cloud Firestore aktif');
+  const subcollectionPopulatedRef = useRef<string | null>(null);
 
-  const activeTournament: TournamentItem =
-    store.tournaments.find((t) => t.id === store.activeTournamentId) ?? store.tournaments[0];
-  const state = activeTournament.state;
+  const activeTournament: TournamentItem | null =
+    store.tournaments.find((t) => t.id === store.activeTournamentId) ??
+    store.tournaments[0] ??
+    null;
+  const activeTournamentRef = useRef<TournamentItem | null>(activeTournament);
+  activeTournamentRef.current = activeTournament;
+  const activeTournamentId = activeTournament?.id ?? '';
+  const state: KartuSongState = activeTournament
+    ? {
+        ...activeTournament.state,
+        adminAccounts: managedAdmins,
+      }
+    : buildEmptyKartuSongState(globalBranding, managedAdmins);
 
   const setState = useCallback(
     (updater: KartuSongState | ((prev: KartuSongState) => KartuSongState)) => {
@@ -208,67 +321,156 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, []);
 
-  // Subscribe to Firestore /app_state/{activeTournamentId} for real-time public + admin sync
+  // Subscribe to Firestore /app_state/{activeTournamentId} for real-time brackets, livescore, wildcard & champions sync
   useEffect(() => {
-    if (previewActive) return;
-    const stateDocRef = doc(db, 'app_state', activeTournament.id);
+    if (previewActive || !activeTournamentId) return;
+    const stateDocRef = doc(db, 'app_state', activeTournamentId);
     const unsubscribe = onSnapshot(
       stateDocRef,
       (snap) => {
         if (!snap.exists()) return;
         const data = snap.data();
-        if (
-          typeof data?.seasonTitle === 'string' &&
-          Array.isArray(data?.participants) &&
-          Array.isArray(data?.rounds)
-        ) {
+        if (typeof data?.seasonTitle === 'string' && Array.isArray(data?.rounds)) {
           setStore((prevStore) => ({
             ...prevStore,
-            tournaments: prevStore.tournaments.map((trn) =>
-              trn.id !== activeTournament.id
-                ? trn
-                : {
-                    ...trn,
-                    state: {
-                      ...trn.state,
-                      seasonTitle: data.seasonTitle,
-                      maxPlayers:
-                        typeof data.maxPlayers === 'number'
-                          ? clampMaxPlayers(data.maxPlayers)
-                          : trn.state.maxPlayers,
-                      whatsappGroupLink:
-                        typeof data.whatsappGroupLink === 'string'
-                          ? data.whatsappGroupLink
-                          : trn.state.whatsappGroupLink,
-                      bankAccounts: Array.isArray(data.bankAccounts)
-                        ? data.bankAccounts
-                        : trn.state.bankAccounts,
-                      activeBankCount:
-                        typeof data.activeBankCount === 'number'
-                          ? data.activeBankCount
-                          : trn.state.activeBankCount,
-                      participants: data.participants,
-                      bracketConfig: data.bracketConfig ?? trn.state.bracketConfig,
-                      rounds: data.rounds,
-                      livescoreSettings:
-                        data.livescoreSettings ?? trn.state.livescoreSettings,
-                      branding: data.branding ?? trn.state.branding,
-                    },
-                  }
-            ),
+            tournaments: prevStore.tournaments.map((trn) => {
+              if (trn.id !== activeTournamentId) return trn;
+              const useRemoteParticipants =
+                Array.isArray(data.participants) &&
+                subcollectionPopulatedRef.current !== activeTournamentId;
+              const nextParticipants: Participant[] = useRemoteParticipants
+                ? (data.participants as Participant[])
+                : trn.state.participants;
+              const nextRounds = data.rounds as KartuSongState['rounds'];
+              const nextStageIdx =
+                typeof data.activeStageIndex === 'number' && Number.isFinite(data.activeStageIndex)
+                  ? Math.max(0, Math.min(Math.trunc(data.activeStageIndex), Math.max(0, nextRounds.length - 1)))
+                  : trn.state.activeStageIndex;
+
+              return {
+                ...trn,
+                registeredPlayers: nextParticipants.filter((p) => p.status === 'approved').length,
+                state: {
+                  ...trn.state,
+                  seasonTitle: data.seasonTitle,
+                  maxPlayers:
+                    typeof data.maxPlayers === 'number'
+                      ? clampMaxPlayers(data.maxPlayers)
+                      : trn.state.maxPlayers,
+                  activeStageIndex: nextStageIdx,
+                  whatsappGroupLink:
+                    typeof data.whatsappGroupLink === 'string'
+                      ? data.whatsappGroupLink
+                      : trn.state.whatsappGroupLink,
+                  bankAccounts: Array.isArray(data.bankAccounts)
+                    ? (data.bankAccounts as BankAccount[])
+                    : trn.state.bankAccounts,
+                  activeBankCount:
+                    typeof data.activeBankCount === 'number'
+                      ? Math.max(1, Math.min(5, Math.trunc(data.activeBankCount)))
+                      : trn.state.activeBankCount,
+                  participants: nextParticipants,
+                  bracketConfig: data.bracketConfig ?? trn.state.bracketConfig,
+                  rounds: nextRounds,
+                  livescoreSettings:
+                    data.livescoreSettings ?? trn.state.livescoreSettings,
+                  branding: data.branding ?? trn.state.branding,
+                },
+              };
+            }),
           }));
-          setCloudStatus('Tersinkronisasi dengan Cloud Firestore');
+          setCloudStatus('Tersinkronisasi real-time dengan Cloud Firestore');
         }
       },
       () => {
-        // Offline or uninitialized document — keep local state seamlessly
-        setCloudStatus('Mode lokal (siap sinkron ke Cloud)');
+        setCloudStatus('Menunggu sinkronisasi Cloud Firestore');
       }
     );
     return () => unsubscribe();
-  }, [previewActive, activeTournament.id]);
+  }, [previewActive, activeTournamentId]);
 
-  // Subscribe to Firestore /app_settings/branding so ImgBB logo & background sync in real time
+  // Subscribe to Firestore /tournaments/{activeTournamentId}/participants for real-time official REGISTER ROSTER sync
+  useEffect(() => {
+    subcollectionPopulatedRef.current = null;
+    if (previewActive || !activeTournamentId) return;
+
+    const participantsCol = collection(db, 'tournaments', activeTournamentId, 'participants');
+    const unsubscribe = onSnapshot(
+      participantsCol,
+      (snapshot) => {
+        if (snapshot.docs.length === 0 && subcollectionPopulatedRef.current !== activeTournamentId) {
+          return;
+        }
+        subcollectionPopulatedRef.current = activeTournamentId;
+        const mapped: Participant[] = [];
+        snapshot.docs.forEach((docSnap) => {
+          const d = docSnap.data();
+          if (typeof d.name !== 'string' || typeof d.whatsapp !== 'string') return;
+          const parsed = extractTeamFromName(d.name);
+          const team =
+            typeof d.team === 'string' && d.team.trim().length > 0
+              ? d.team.trim()
+              : parsed.team;
+          const status: Participant['status'] =
+            d.status === 'approved' ||
+            d.status === 'rejected' ||
+            d.status === 'expired'
+              ? d.status
+              : 'pending';
+          const expiresAtMs =
+            typeof d.expiresAtMs === 'number' && Number.isFinite(d.expiresAtMs)
+              ? d.expiresAtMs
+              : Date.now() + PAYMENT_DURATION_MS;
+          const registeredAtMs =
+            typeof d.registeredAtMs === 'number' && Number.isFinite(d.registeredAtMs)
+              ? d.registeredAtMs
+              : Math.max(0, expiresAtMs - PAYMENT_DURATION_MS);
+
+          mapped.push({
+            id: docSnap.id,
+            name: parsed.fullName,
+            team,
+            whatsapp: d.whatsapp,
+            status,
+            proofUrl: isSafeHttpsImageUrl(d.proofUrl) ? d.proofUrl : undefined,
+            tournamentId:
+              typeof d.tournamentId === 'string' && d.tournamentId.trim()
+                ? d.tournamentId.trim()
+                : activeTournamentId,
+            source: d.source === 'public_registration' ? 'public_registration' : 'roster',
+            registeredAtMs,
+            expiresAtMs,
+            waGroupInvited: typeof d.waGroupInvited === 'boolean' ? d.waGroupInvited : status === 'approved',
+          });
+        });
+
+        mapped.sort((a, b) => b.registeredAtMs - a.registeredAtMs);
+
+        setStore((prevStore) => ({
+          ...prevStore,
+          tournaments: prevStore.tournaments.map((trn) =>
+            trn.id !== activeTournamentId
+              ? trn
+              : {
+                  ...trn,
+                  registeredPlayers: mapped.filter((p) => p.status === 'approved').length,
+                  state: {
+                    ...trn.state,
+                    participants: mapped,
+                  },
+                }
+          ),
+        }));
+      },
+      () => {
+        // Keep current roster state if subcollection listener fails
+      }
+    );
+
+    return () => unsubscribe();
+  }, [previewActive, activeTournamentId]);
+
+  // Subscribe to Firestore /app_settings/branding so logo, background, opacity, orientation & adSlots sync in real time
   useEffect(() => {
     if (previewActive) return;
     const brandingDocRef = doc(db, 'app_settings', 'branding');
@@ -277,22 +479,18 @@ export default function App() {
       (snap) => {
         if (!snap.exists()) return;
         const data = snap.data();
+        const defaults = buildDefaultBranding();
         if (
           typeof data?.backgroundUrl === 'string' &&
           typeof data?.logoUrl === 'string'
         ) {
           const remoteBranding: AppBranding = {
-            backgroundUrl: data.backgroundUrl,
-            backgroundOpacity:
-              typeof data.backgroundOpacity === 'number'
-                ? Math.min(1, Math.max(0.1, data.backgroundOpacity))
-                : 0.9,
-            logoUrl: data.logoUrl,
-            logoOpacity:
-              typeof data.logoOpacity === 'number'
-                ? Math.min(1, Math.max(0.1, data.logoOpacity))
-                : 1,
+            backgroundUrl: sanitizeFirestoreMediaUrl(data.backgroundUrl, defaults.backgroundUrl),
+            backgroundOpacity: clampOpacity(data.backgroundOpacity, defaults.backgroundOpacity),
+            logoUrl: sanitizeFirestoreMediaUrl(data.logoUrl, defaults.logoUrl),
+            logoOpacity: clampOpacity(data.logoOpacity, defaults.logoOpacity),
           };
+          setGlobalBranding(remoteBranding);
           setStore((prevStore) => ({
             ...prevStore,
             tournaments: prevStore.tournaments.map((trn) => ({
@@ -304,6 +502,16 @@ export default function App() {
             })),
           }));
         }
+        if (
+          data?.orientationMode === 'auto' ||
+          data?.orientationMode === 'landscape' ||
+          data?.orientationMode === 'portrait'
+        ) {
+          setOrientationMode(data.orientationMode);
+        }
+        if (Array.isArray(data?.adSlots)) {
+          setAdSlots(sanitizeAdSlots(data.adSlots));
+        }
       },
       () => {
         // Ignore if /app_settings/branding has not been initialized yet
@@ -311,6 +519,50 @@ export default function App() {
     );
     return () => unsubscribe();
   }, [previewActive]);
+
+  // Subscribe to Firestore /managed_admins for verified Super Admin (no hardcoded admin accounts)
+  useEffect(() => {
+    if (previewActive || !authReady || !auth.currentUser) {
+      setManagedAdmins([]);
+      return;
+    }
+    const fbUser = auth.currentUser;
+    const isBootSuper = isBootstrappedSuperAdminEmail(
+      (fbUser.email ?? '').toLowerCase(),
+      fbUser.emailVerified
+    );
+    if (!isBootSuper) {
+      setManagedAdmins([]);
+      return;
+    }
+
+    const unsubscribe = onSnapshot(
+      collection(db, 'managed_admins'),
+      (snapshot) => {
+        const list: ManagedAdminAccount[] = [];
+        snapshot.docs.forEach((docSnap) => {
+          const d = docSnap.data();
+          if (typeof d.adminId !== 'string' || typeof d.passwordHash !== 'string') return;
+          list.push({
+            id: docSnap.id,
+            adminId: d.adminId,
+            displayName: typeof d.displayName === 'string' ? d.displayName : d.adminId,
+            passwordHash: d.passwordHash,
+            role: d.role === 'super_admin' ? 'super_admin' : 'admin',
+            active: typeof d.active === 'boolean' ? d.active : true,
+            createdAtMs: typeof d.createdAtMs === 'number' ? d.createdAtMs : Date.now(),
+          });
+        });
+        list.sort((a, b) => b.createdAtMs - a.createdAtMs);
+        setManagedAdmins(list);
+      },
+      () => {
+        // Ignore if managed_admins has not been initialized yet
+      }
+    );
+
+    return () => unsubscribe();
+  }, [previewActive, authReady, session?.verifiedRole]);
 
   // Subscribe to ALL Firestore /public_registrations in real time without strict tournamentId filtering
   useEffect(() => {
@@ -395,114 +647,198 @@ export default function App() {
     return () => unsubscribe();
   }, [previewActive, authReady, session?.verifiedRole]);
 
-  // Subscribe to Firestore /tournaments for authenticated admins (Pillar 8 compliant query)
+  // Subscribe to Firestore /tournaments in real time for ALL devices (public visitors & admins)
   useEffect(() => {
-    if (previewActive || !authReady || !auth.currentUser || !session?.verifiedRole) return;
-    const fbUser = auth.currentUser;
-    const isBootSuper = isBootstrappedSuperAdminEmail(
-      (fbUser.email ?? '').toLowerCase(),
-      fbUser.emailVerified
-    );
-    const trnQuery = isBootSuper
-      ? collection(db, 'tournaments')
-      : query(collection(db, 'tournaments'), where('createdBy', '==', fbUser.uid));
+    if (previewActive) return;
 
     const unsubscribe = onSnapshot(
-      trnQuery,
+      collection(db, 'tournaments'),
       (snapshot) => {
-        setStore((prevStore) => {
-          const byId = new Map(prevStore.tournaments.map((t) => [t.id, t]));
-          const baseShared = prevStore.tournaments[0]?.state;
+        const defaultBranding = buildDefaultBranding();
 
-          // Remove any tournaments deleted remotely in Firestore
-          snapshot.docChanges().forEach((change) => {
-            if (change.type === 'removed' && byId.size > 1) {
-              byId.delete(change.doc.id);
-            }
-          });
+        setStore((prevStore) => {
+          const prevById = new Map(prevStore.tournaments.map((t) => [t.id, t]));
+          const nextList: TournamentItem[] = [];
 
           snapshot.docs.forEach((docSnap) => {
-            if (deletedTournamentIdsRef.current.has(docSnap.id)) return;
             const d = docSnap.data();
-            if (typeof d.name !== 'string') return;
-            const existing = byId.get(docSnap.id);
+            if (typeof d.name !== 'string' || d.name.trim().length === 0) return;
+
+            const existing = prevById.get(docSnap.id);
+            const fallbackBranding =
+              existing?.state.branding ?? globalBrandingRef.current ?? defaultBranding;
+            const resolvedBranding: AppBranding = {
+              logoUrl: sanitizeFirestoreMediaUrl(d.logoUrl, fallbackBranding.logoUrl),
+              backgroundUrl: sanitizeFirestoreMediaUrl(
+                d.backgroundUrl,
+                fallbackBranding.backgroundUrl
+              ),
+              logoOpacity: clampOpacity(d.logoOpacity, fallbackBranding.logoOpacity),
+              backgroundOpacity: clampOpacity(
+                d.backgroundOpacity,
+                fallbackBranding.backgroundOpacity
+              ),
+            };
+            const resolvedMaxPlayers =
+              typeof d.maxPlayers === 'number'
+                ? clampMaxPlayers(d.maxPlayers)
+                : existing?.state.maxPlayers ?? 40;
+            const resolvedRegisteredPlayers =
+              typeof d.registeredPlayers === 'number' && Number.isFinite(d.registeredPlayers)
+                ? Math.max(0, Math.min(Math.trunc(d.registeredPlayers), resolvedMaxPlayers))
+                : existing?.registeredPlayers ?? 0;
+            const resolvedBanks: BankAccount[] = Array.isArray(d.bankAccounts)
+              ? (d.bankAccounts as BankAccount[])
+              : existing?.state.bankAccounts ?? [];
+            const resolvedActiveBankCount =
+              typeof d.activeBankCount === 'number' && Number.isFinite(d.activeBankCount)
+                ? Math.max(1, Math.min(5, Math.trunc(d.activeBankCount)))
+                : existing?.state.activeBankCount ?? 2;
+            const resolvedWhatsappLink =
+              typeof d.whatsappGroupLink === 'string'
+                ? d.whatsappGroupLink
+                : existing?.state.whatsappGroupLink ?? '';
+            const createdAtMs =
+              d.createdAt && typeof d.createdAt.toMillis === 'function'
+                ? (d.createdAt.toMillis() as number)
+                : existing?.createdAtMs ?? Date.now();
+            const updatedAtMs =
+              d.updatedAt && typeof d.updatedAt.toMillis === 'function'
+                ? (d.updatedAt.toMillis() as number)
+                : existing?.updatedAtMs ?? createdAtMs;
+
             if (existing) {
-              byId.set(docSnap.id, {
+              const nextBracketConfig: BracketConfig =
+                d.bracketConfig && typeof d.bracketConfig === 'object'
+                  ? (d.bracketConfig as BracketConfig)
+                  : existing.state.bracketConfig;
+              const nextLivescoreSettings: LivescoreSettings =
+                d.livescoreSettings && typeof d.livescoreSettings === 'object'
+                  ? (d.livescoreSettings as LivescoreSettings)
+                  : existing.state.livescoreSettings;
+
+              nextList.push({
                 ...existing,
                 name: d.name,
                 gameType: d.gameType ?? existing.gameType,
-                prizePool: d.prizePool ?? existing.prizePool,
-                scheduledDate: d.scheduledDate ?? existing.scheduledDate,
-                status: d.status ?? existing.status,
+                prizePool: typeof d.prizePool === 'string' ? d.prizePool : existing.prizePool,
+                scheduledDate:
+                  typeof d.scheduledDate === 'string' ? d.scheduledDate : existing.scheduledDate,
+                location: typeof d.location === 'string' ? d.location : existing.location,
+                entryFee: typeof d.entryFee === 'string' ? d.entryFee : existing.entryFee,
+                status:
+                  d.status === 'open' || d.status === 'ongoing' || d.status === 'completed'
+                    ? d.status
+                    : existing.status,
+                registeredPlayers: resolvedRegisteredPlayers,
+                createdBy: typeof d.createdBy === 'string' ? d.createdBy : existing.createdBy,
+                createdAtMs,
+                updatedAtMs,
                 state: {
                   ...existing.state,
                   seasonTitle: d.name.toUpperCase(),
-                  maxPlayers:
-                    typeof d.maxPlayers === 'number'
-                      ? clampMaxPlayers(d.maxPlayers)
-                      : existing.state.maxPlayers,
+                  maxPlayers: resolvedMaxPlayers,
+                  whatsappGroupLink: resolvedWhatsappLink,
+                  bankAccounts: resolvedBanks,
+                  activeBankCount: resolvedActiveBankCount,
+                  branding: resolvedBranding,
+                  bracketConfig: nextBracketConfig,
+                  livescoreSettings: nextLivescoreSettings,
                 },
               });
             } else {
+              const docBracket =
+                d.bracketConfig && typeof d.bracketConfig === 'object'
+                  ? (d.bracketConfig as BracketConfig)
+                  : undefined;
+              const docLivescore =
+                d.livescoreSettings && typeof d.livescoreSettings === 'object'
+                  ? (d.livescoreSettings as LivescoreSettings)
+                  : undefined;
+
               const created = createTournamentItem(
                 {
                   name: d.name,
                   gameType: d.gameType ?? 'Kartu Song',
-                  scheduledDate: d.scheduledDate ?? '2026-12-20',
-                  prizePool: d.prizePool ?? 'Rp 10.000.000',
-                  location: 'NNC Arena Utama',
-                  entryFee: 'Rp 100.000',
-                  status: d.status ?? 'open',
-                  maxPlayers: typeof d.maxPlayers === 'number' ? d.maxPlayers : 40,
-                  initialTableCount: 8,
-                  playersPerTable: 5,
-                  totalStages: 5,
-                  targetMode: 'rounds',
-                  targetPoints: 30,
-                  targetRounds: 6,
-                  whatsappGroupLink: baseShared?.whatsappGroupLink ?? '',
-                  seedSampleParticipants: false,
-                  createdBy: d.createdBy ?? fbUser.uid,
+                  scheduledDate:
+                    typeof d.scheduledDate === 'string' ? d.scheduledDate : '',
+                  prizePool:
+                    typeof d.prizePool === 'string' ? d.prizePool : '-',
+                  location:
+                    typeof d.location === 'string' ? d.location : '',
+                  entryFee: typeof d.entryFee === 'string' ? d.entryFee : '',
+                  status:
+                    d.status === 'open' || d.status === 'ongoing' || d.status === 'completed'
+                      ? d.status
+                      : 'open',
+                  maxPlayers: resolvedMaxPlayers,
+                  initialTableCount: docBracket?.initialTableCount ?? 8,
+                  playersPerTable: docBracket?.playersPerTable ?? 5,
+                  totalStages: docBracket?.totalStages ?? 5,
+                  targetMode: docLivescore?.targetMode ?? 'rounds',
+                  targetPoints: docLivescore?.targetPoints ?? 30,
+                  targetRounds: docLivescore?.targetRounds ?? 6,
+                  whatsappGroupLink: resolvedWhatsappLink,
+                  createdBy: typeof d.createdBy === 'string' ? d.createdBy : 'super_admin',
                 },
                 {
-                  branding: baseShared?.branding,
-                  adminAccounts: baseShared?.adminAccounts,
-                  bankAccounts: baseShared?.bankAccounts,
-                  activeBankCount: baseShared?.activeBankCount,
-                }
+                  branding: resolvedBranding,
+                  bankAccounts: resolvedBanks,
+                  activeBankCount: resolvedActiveBankCount,
+                  adminAccounts: managedAdminsRef.current,
+                },
+                createdAtMs
               );
+
               created.id = docSnap.id;
-              byId.set(docSnap.id, created);
+              created.createdAtMs = createdAtMs;
+              created.updatedAtMs = updatedAtMs;
+              created.registeredPlayers = resolvedRegisteredPlayers;
+              if (docBracket) {
+                created.state.bracketConfig = docBracket;
+                created.state.rounds = docBracket.stages.map((st) => ({
+                  stageIndex: st.stageIndex,
+                  label: st.label,
+                  tables: [],
+                  rolled: false,
+                  ended: false,
+                }));
+              }
+              if (docLivescore) {
+                created.state.livescoreSettings = docLivescore;
+              }
+              nextList.push(created);
             }
           });
 
-          const nextList = Array.from(byId.values());
-          if (nextList.length === 0) return prevStore;
-          const nextActive = byId.has(prevStore.activeTournamentId)
+          nextList.sort((a, b) => b.createdAtMs - a.createdAtMs);
+
+          const nextActive = nextList.some((t) => t.id === prevStore.activeTournamentId)
             ? prevStore.activeTournamentId
-            : nextList[0].id;
+            : (nextList[0]?.id ?? '');
+
           return {
             activeTournamentId: nextActive,
             tournaments: nextList,
           };
         });
+        setCloudStatus('Tersinkronisasi real-time dengan Cloud Firestore');
       },
       (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'tournaments');
+        try {
+          handleFirestoreError(error, OperationType.LIST, 'tournaments');
+        } catch {
+          setCloudStatus('Gagal membaca daftar turnamen dari Cloud Firestore');
+        }
       }
     );
 
     return () => unsubscribe();
-  }, [previewActive, authReady, session?.verifiedRole]);
+  }, [previewActive]);
 
   const handleSelectRole = (role: AdminRole) => {
     setSelectedRole(role);
     selectedRoleRef.current = role;
-    try {
-      window.sessionStorage.setItem(ROLE_STORAGE_KEY, role);
-    } catch {
-      // Ignore storage access errors
-    }
   };
 
   const syncUserAndResolveRole = async (
@@ -608,8 +944,7 @@ export default function App() {
 
     const unsubscribe = onAuthStateChanged(auth, (fbUser) => {
       if (!fbUser) {
-        const localAdmin = loadLocalAdminSession();
-        setSession(localAdmin);
+        setSession(null);
         setAuthReady(true);
         return;
       }
@@ -630,32 +965,55 @@ export default function App() {
 
   const syncStateToCloud = useCallback(
     async (tournament: TournamentItem) => {
-      if (previewActive || !auth.currentUser) {
-        setCloudStatus('Tersimpan di perangkat (login Google untuk sinkronisasi Cloud)');
+      if (previewActive || !auth.currentUser || !auth.currentUser.emailVerified) {
+        setCloudStatus('Login Google Admin untuk sinkronisasi langsung ke Cloud Firestore');
         return;
       }
       const nextState = tournament.state;
       try {
-        const serializedSize = JSON.stringify(nextState).length;
-        if (serializedSize > 900_000) {
-          setCloudStatus('Ukuran gambar terlalu besar untuk Cloud; tersimpan lokal.');
-          return;
-        }
-        await setDoc(doc(db, 'app_state', tournament.id), {
-          seasonTitle: nextState.seasonTitle.slice(0, 100),
+        const sanitizedParticipants = nextState.participants.map((p) => {
+          const clean: Record<string, unknown> = {
+            id: p.id,
+            name: p.name,
+            team: p.team,
+            whatsapp: p.whatsapp,
+            status: p.status,
+            registeredAtMs: p.registeredAtMs,
+            expiresAtMs: p.expiresAtMs,
+            waGroupInvited: Boolean(p.waGroupInvited),
+          };
+          if (p.proofUrl) clean.proofUrl = p.proofUrl;
+          if (p.tournamentId) clean.tournamentId = p.tournamentId;
+          if (p.source) clean.source = p.source;
+          return clean;
+        });
+
+        const payload = {
+          seasonTitle: (nextState.seasonTitle.trim() || tournament.name || 'TURNAMEN').slice(0, 100),
           maxPlayers: clampMaxPlayers(nextState.maxPlayers),
+          activeStageIndex: Math.max(
+            0,
+            Math.min(Math.trunc(nextState.activeStageIndex || 0), 10)
+          ),
           whatsappGroupLink: nextState.whatsappGroupLink.slice(0, 300),
-          bankAccounts: nextState.bankAccounts,
-          activeBankCount: nextState.activeBankCount,
-          participants: nextState.participants,
+          bankAccounts: nextState.bankAccounts.slice(0, 5),
+          activeBankCount: Math.max(1, Math.min(5, Math.trunc(nextState.activeBankCount || 2))),
+          participants: sanitizedParticipants,
           bracketConfig: nextState.bracketConfig,
           rounds: nextState.rounds,
           livescoreSettings: nextState.livescoreSettings,
           branding: nextState.branding,
           updatedBy: auth.currentUser.uid,
           updatedAt: serverTimestamp(),
-        });
-        setCloudStatus('Tersimpan ke Cloud Firestore');
+        };
+
+        if (JSON.stringify(payload).length > 900_000) {
+          setCloudStatus('Ukuran data melebihi batas dokumen Firestore.');
+          return;
+        }
+
+        await setDoc(doc(db, 'app_state', tournament.id), payload);
+        setCloudStatus('Tersinkronisasi real-time ke Cloud Firestore');
       } catch (error) {
         handleFirestoreError(error, OperationType.WRITE, `app_state/${tournament.id}`);
       }
@@ -663,13 +1021,50 @@ export default function App() {
     [previewActive]
   );
 
-  // Admin ID + Password login (checks Super-Admin-created adminAccounts first, then Firebase fallback)
+  const persistAppSettings = useCallback(
+    async (
+      nextBranding: AppBranding,
+      nextOrientation: ScreenOrientationMode,
+      nextAdSlots: AdSlot[]
+    ) => {
+      if (previewActive || !auth.currentUser || !auth.currentUser.emailVerified) {
+        setCloudStatus('Login Google Admin untuk menyimpan pengaturan tampilan ke Cloud Firestore');
+        return;
+      }
+      const defaults = buildDefaultBranding();
+      const safeBranding: AppBranding = {
+        backgroundUrl: sanitizeFirestoreMediaUrl(nextBranding.backgroundUrl, defaults.backgroundUrl),
+        backgroundOpacity: clampOpacity(nextBranding.backgroundOpacity, defaults.backgroundOpacity),
+        logoUrl: sanitizeFirestoreMediaUrl(nextBranding.logoUrl, defaults.logoUrl),
+        logoOpacity: clampOpacity(nextBranding.logoOpacity, defaults.logoOpacity),
+      };
+      const cleanSlots = sanitizeAdSlots(nextAdSlots);
+      try {
+        await setDoc(doc(db, 'app_settings', 'branding'), {
+          backgroundUrl: safeBranding.backgroundUrl,
+          backgroundOpacity: safeBranding.backgroundOpacity,
+          logoUrl: safeBranding.logoUrl,
+          logoOpacity: safeBranding.logoOpacity,
+          orientationMode: nextOrientation,
+          adSlots: cleanSlots,
+          updatedBy: auth.currentUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+        setCloudStatus('Pengaturan tampilan tersinkronisasi ke Cloud Firestore');
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, 'app_settings/branding');
+      }
+    },
+    [previewActive]
+  );
+
+  // Admin ID + Password login (checks Firestore managed_admins or Firebase Email/Password)
   const handleAdminIdLogin = async (rawAdminId: string, password: string) => {
     handleSelectRole('admin');
     const normalized = rawAdminId.trim().toLowerCase();
     const hashed = simpleSyncHash(password);
 
-    const matched = state.adminAccounts.find(
+    const matched = managedAdminsRef.current.find(
       (acc) => acc.active && acc.adminId.toLowerCase() === normalized && acc.passwordHash === hashed
     );
 
@@ -684,11 +1079,6 @@ export default function App() {
         verifiedRole: matched.role,
         selectedRole: matched.role,
       };
-      try {
-        window.sessionStorage.setItem(LOCAL_ADMIN_SESSION_KEY, JSON.stringify(localSession));
-      } catch {
-        // Ignore storage errors
-      }
       setSession(localSession);
       setPublicMode(false);
       return;
@@ -700,7 +1090,7 @@ export default function App() {
       return;
     }
 
-    throw new Error('ID Admin atau password tidak cocok. Periksa kembali akun dari Super Admin.');
+    throw new Error('ID Admin atau password tidak cocok. Gunakan akun Google Admin terdaftar.');
   };
 
   const handleGoogleLogin = async (role: AdminRole) => {
@@ -718,11 +1108,6 @@ export default function App() {
   const handleSignOut = async () => {
     setActiveSection('home');
     setPublicMode(false);
-    try {
-      window.sessionStorage.removeItem(LOCAL_ADMIN_SESSION_KEY);
-    } catch {
-      // Ignore storage errors
-    }
     if (previewActive) {
       setPreviewActive(false);
       setSession(null);
@@ -735,9 +1120,10 @@ export default function App() {
     setSession(null);
   };
 
-  // Screen rotation control
-  const applyOrientation = (nextMode: ScreenOrientationMode) => {
+  // Screen rotation control (persisted to Firestore app_settings/branding when edited by Admin)
+  const applyOrientation = (nextMode: ScreenOrientationMode, persistToCloud: boolean = true) => {
     setOrientationMode(nextMode);
+    orientationModeRef.current = nextMode;
     try {
       const orientationApi = window.screen?.orientation as
         | { lock?: (o: string) => Promise<void>; unlock?: () => void }
@@ -752,6 +1138,9 @@ export default function App() {
     } catch {
       // Orientation lock API not supported in desktop browsers
     }
+    if (persistToCloud && !previewActive && auth.currentUser && auth.currentUser.emailVerified) {
+      void persistAppSettings(globalBrandingRef.current, nextMode, adSlotsRef.current).catch(() => {});
+    }
   };
 
   const cycleOrientation = () => {
@@ -761,7 +1150,7 @@ export default function App() {
         : orientationMode === 'landscape'
         ? 'portrait'
         : 'auto';
-    applyOrientation(next);
+    applyOrientation(next, Boolean(auth.currentUser && auth.currentUser.emailVerified));
   };
 
   // ==================== TOURNAMENT STATE HANDLERS ====================
@@ -778,7 +1167,11 @@ export default function App() {
       ? input.proofUrl.slice(0, 2048)
       : undefined;
     const targetTournamentId =
-      input.tournamentId?.trim() || activeTournament.id;
+      input.tournamentId?.trim() || activeTournamentId;
+
+    if (!targetTournamentId) {
+      throw new Error('Belum ada turnamen aktif untuk pendaftaran.');
+    }
 
     const created: Participant = {
       id: `reg-${now}-${Math.floor(Math.random() * 1000)}`,
@@ -799,7 +1192,7 @@ export default function App() {
       return created;
     }
 
-    // Write directly to Cloud Firestore /public_registrations (no localStorage dependency)
+    // Write directly to Cloud Firestore /public_registrations
     const regPayload: Record<string, unknown> = {
       name: created.name.slice(0, 80),
       team: created.team.slice(0, 60),
@@ -827,21 +1220,55 @@ export default function App() {
     return created;
   };
 
+  const commitActiveTournamentState = useCallback(
+    (
+      updater: (prev: KartuSongState) => KartuSongState,
+      options: { syncCloud?: boolean } = { syncCloud: true }
+    ): TournamentItem | null => {
+      const current = activeTournamentRef.current;
+      if (!current) return null;
+      const nextState = updater(current.state);
+      const approvedCount = nextState.participants.filter((p) => p.status === 'approved').length;
+      const nextTournament: TournamentItem = {
+        ...current,
+        registeredPlayers: Math.min(approvedCount, nextState.maxPlayers),
+        updatedAtMs: Date.now(),
+        state: nextState,
+      };
+      activeTournamentRef.current = nextTournament;
+      setStore((prevStore) => ({
+        ...prevStore,
+        tournaments: prevStore.tournaments.map((trn) =>
+          trn.id === current.id ? nextTournament : trn
+        ),
+      }));
+      if (options.syncCloud !== false && !previewActive && auth.currentUser && auth.currentUser.emailVerified) {
+        void syncStateToCloud(nextTournament).catch(() => {});
+      }
+      return nextTournament;
+    },
+    [previewActive, syncStateToCloud]
+  );
+
   const persistActiveTournamentRoster = useCallback(
     async (
       nextParticipants: Participant[],
       nextRounds?: KartuSongState['rounds']
     ) => {
+      const current = activeTournamentRef.current;
+      if (!current) return;
+      const approvedCount = nextParticipants.filter((p) => p.status === 'approved').length;
       const nextTournament: TournamentItem = {
-        ...activeTournament,
+        ...current,
+        registeredPlayers: Math.min(approvedCount, current.state.maxPlayers),
         updatedAtMs: Date.now(),
         state: {
-          ...activeTournament.state,
+          ...current.state,
           participants: nextParticipants,
-          rounds: nextRounds ?? activeTournament.state.rounds,
+          rounds: nextRounds ?? current.state.rounds,
         },
       };
-
+      activeTournamentRef.current = nextTournament;
       setState((prev) => ({
         ...prev,
         participants: nextParticipants,
@@ -850,12 +1277,18 @@ export default function App() {
 
       if (!previewActive && auth.currentUser && auth.currentUser.emailVerified) {
         await syncStateToCloud(nextTournament);
+        void updateDoc(doc(db, 'tournaments', current.id), {
+          registeredPlayers: Math.min(approvedCount, current.state.maxPlayers),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
       }
     },
-    [activeTournament, previewActive, setState, syncStateToCloud]
+    [previewActive, setState, syncStateToCloud]
   );
 
   const handleAdminAddManual = (input: { name: string; whatsapp: string }) => {
+    const current = activeTournamentRef.current;
+    if (!current) return;
     const now = Date.now();
     const parsed = extractTeamFromName(input.name);
     const created: Participant = {
@@ -864,13 +1297,28 @@ export default function App() {
       team: parsed.team,
       whatsapp: input.whatsapp,
       status: 'approved',
-      tournamentId: activeTournament.id,
+      tournamentId: current.id,
       source: 'roster',
       registeredAtMs: now,
       expiresAtMs: now + PAYMENT_DURATION_MS,
       waGroupInvited: true,
     };
-    const nextParticipants = [created, ...activeTournament.state.participants];
+
+    if (!previewActive && auth.currentUser && auth.currentUser.emailVerified) {
+      const uid = auth.currentUser.uid;
+      void setDoc(
+        doc(db, 'tournaments', current.id, 'participants', created.id),
+        buildParticipantDocPayload(created, current.id, uid)
+      ).catch((error) => {
+        handleFirestoreError(
+          error,
+          OperationType.CREATE,
+          `tournaments/${current.id}/participants/${created.id}`
+        );
+      });
+    }
+
+    const nextParticipants = [created, ...current.state.participants];
     void persistActiveTournamentRoster(nextParticipants).catch(() => {});
   };
 
@@ -903,13 +1351,36 @@ export default function App() {
       );
     }
 
-    // 2. Immediately promote to active tournament's REGISTER ROSTER and sync to Firestore /app_state/{id}
-    const nextParticipants = upsertApprovedParticipantInRoster(
-      activeTournament.state.participants,
-      {
-        ...participant,
-        tournamentId: participant.tournamentId ?? activeTournament.id,
+    const current = activeTournamentRef.current;
+    if (!current) return;
+
+    const approvedRecord: Participant = {
+      ...participant,
+      status: 'approved',
+      tournamentId: current.id,
+      waGroupInvited: true,
+    };
+
+    // 2. Write directly to /tournaments/{activeTournamentId}/participants/{participantId} for real-time Roster sync
+    if (!previewActive && auth.currentUser && auth.currentUser.emailVerified) {
+      try {
+        await setDoc(
+          doc(db, 'tournaments', current.id, 'participants', approvedRecord.id),
+          buildParticipantDocPayload(approvedRecord, current.id, auth.currentUser.uid)
+        );
+      } catch (error) {
+        handleFirestoreError(
+          error,
+          OperationType.WRITE,
+          `tournaments/${current.id}/participants/${approvedRecord.id}`
+        );
       }
+    }
+
+    // 3. Immediately promote to active tournament's REGISTER ROSTER and sync to Firestore /app_state/{id}
+    const nextParticipants = upsertApprovedParticipantInRoster(
+      current.state.participants,
+      approvedRecord
     );
 
     await persistActiveTournamentRoster(nextParticipants);
@@ -941,11 +1412,17 @@ export default function App() {
       );
     }
 
-    const existsInRoster = activeTournament.state.participants.some(
-      (p) => p.id === participant.id
-    );
+    const current = activeTournamentRef.current;
+    if (!current) return;
+
+    const existsInRoster = current.state.participants.some((p) => p.id === participant.id);
     if (existsInRoster) {
-      const nextParticipants = activeTournament.state.participants.map((p) =>
+      if (!previewActive && auth.currentUser && auth.currentUser.emailVerified) {
+        void deleteDoc(doc(db, 'tournaments', current.id, 'participants', participant.id)).catch(
+          () => {}
+        );
+      }
+      const nextParticipants = current.state.participants.map((p) =>
         p.id === participant.id ? { ...p, status: 'rejected' as const } : p
       );
       await persistActiveTournamentRoster(nextParticipants);
@@ -963,17 +1440,34 @@ export default function App() {
       void updateDoc(doc(db, 'public_registrations', id), {
         name: parsed.fullName.slice(0, 80),
         team: parsed.team.slice(0, 60),
-        whatsapp: patch.whatsapp.slice(0, 24),
+        whatsapp: sanitizeWhatsappForFirestore(patch.whatsapp),
         updatedAt: serverTimestamp(),
       }).catch(() => {});
     }
 
-    const nextParticipants = activeTournament.state.participants.map((p) =>
+    const current = activeTournamentRef.current;
+    if (!current) return;
+
+    const existing = current.state.participants.find((p) => p.id === id);
+    if (existing && !previewActive && auth.currentUser && auth.currentUser.emailVerified) {
+      const updatedDoc: Participant = {
+        ...existing,
+        name: parsed.fullName,
+        team: parsed.team,
+        whatsapp: patch.whatsapp,
+      };
+      void setDoc(
+        doc(db, 'tournaments', current.id, 'participants', id),
+        buildParticipantDocPayload(updatedDoc, current.id, auth.currentUser.uid)
+      ).catch(() => {});
+    }
+
+    const nextParticipants = current.state.participants.map((p) =>
       p.id === id
         ? { ...p, name: parsed.fullName, team: parsed.team, whatsapp: patch.whatsapp }
         : p
     );
-    const nextRounds = activeTournament.state.rounds.map((r) => ({
+    const nextRounds = current.state.rounds.map((r) => ({
       ...r,
       tables: r.tables.map((t) => ({
         ...t,
@@ -997,13 +1491,28 @@ export default function App() {
       setCloudPublicRegistrations((prev) => prev.filter((r) => r.id !== id));
     }
 
-    const nextParticipants = activeTournament.state.participants.filter((p) => p.id !== id);
+    const current = activeTournamentRef.current;
+    if (!current) return;
+
+    if (!previewActive && auth.currentUser && auth.currentUser.emailVerified) {
+      void deleteDoc(doc(db, 'tournaments', current.id, 'participants', id)).catch(() => {});
+    }
+
+    const nextParticipants = current.state.participants.filter((p) => p.id !== id);
     void persistActiveTournamentRoster(nextParticipants).catch(() => {});
   };
 
-  const handleResetDefaultParticipants = () => {
-    const nextParticipants = buildDefaultParticipants();
-    void persistActiveTournamentRoster(nextParticipants).catch(() => {});
+  const handleClearAllParticipants = () => {
+    const current = activeTournamentRef.current;
+    if (!current) return;
+
+    if (!previewActive && auth.currentUser && auth.currentUser.emailVerified) {
+      current.state.participants.forEach((p) => {
+        void deleteDoc(doc(db, 'tournaments', current.id, 'participants', p.id)).catch(() => {});
+      });
+    }
+
+    void persistActiveTournamentRoster([]).catch(() => {});
   };
 
   const handleUpdateRegistrationSettings = (patch: {
@@ -1012,17 +1521,66 @@ export default function App() {
     activeBankCount?: number;
     bankAccounts?: BankAccount[];
   }) => {
-    setState((prev) => ({
-      ...prev,
-      maxPlayers: patch.maxPlayers ?? prev.maxPlayers,
-      whatsappGroupLink: patch.whatsappGroupLink ?? prev.whatsappGroupLink,
-      activeBankCount: patch.activeBankCount ?? prev.activeBankCount,
-      bankAccounts: patch.bankAccounts ?? prev.bankAccounts,
-    }));
+    const current = activeTournamentRef.current;
+    if (!current) return;
+    const nextMaxPlayers =
+      patch.maxPlayers !== undefined
+        ? clampMaxPlayers(patch.maxPlayers)
+        : current.state.maxPlayers;
+    const nextWhatsappLink =
+      patch.whatsappGroupLink !== undefined
+        ? patch.whatsappGroupLink.slice(0, 300)
+        : current.state.whatsappGroupLink;
+    const nextActiveBankCount =
+      patch.activeBankCount !== undefined
+        ? Math.max(1, Math.min(5, Math.trunc(patch.activeBankCount)))
+        : current.state.activeBankCount;
+    const nextBankAccounts =
+      patch.bankAccounts !== undefined
+        ? patch.bankAccounts.slice(0, 5)
+        : current.state.bankAccounts;
+
+    const nextTournament = commitActiveTournamentState(
+      (prev) => ({
+        ...prev,
+        maxPlayers: nextMaxPlayers,
+        whatsappGroupLink: nextWhatsappLink,
+        activeBankCount: nextActiveBankCount,
+        bankAccounts: nextBankAccounts,
+      }),
+      { syncCloud: false }
+    );
+
+    if (!nextTournament || previewActive || !auth.currentUser || !auth.currentUser.emailVerified) {
+      return;
+    }
+
+    if (regSettingsSyncTimerRef.current !== null) {
+      window.clearTimeout(regSettingsSyncTimerRef.current);
+      regSettingsSyncTimerRef.current = null;
+    }
+
+    regSettingsSyncTimerRef.current = window.setTimeout(() => {
+      regSettingsSyncTimerRef.current = null;
+      const latest = activeTournamentRef.current;
+      if (!latest || latest.id !== nextTournament.id) return;
+      const approvedCount = latest.state.participants.filter(
+        (p) => p.status === 'approved'
+      ).length;
+      void updateDoc(doc(db, 'tournaments', latest.id), {
+        maxPlayers: latest.state.maxPlayers,
+        registeredPlayers: Math.min(approvedCount, latest.state.maxPlayers),
+        whatsappGroupLink: latest.state.whatsappGroupLink,
+        activeBankCount: latest.state.activeBankCount,
+        bankAccounts: latest.state.bankAccounts.slice(0, 5),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+      void syncStateToCloud(latest);
+    }, 350);
   };
 
   const handleUpdateBracketConfig = (nextConfig: BracketConfig) => {
-    setState((prev) => {
+    const updated = commitActiveTournamentState((prev) => {
       const nextRounds = nextConfig.stages.map((st, idx) => {
         const existing = prev.rounds[idx];
         return existing
@@ -1042,10 +1600,27 @@ export default function App() {
         activeStageIndex: Math.min(prev.activeStageIndex, nextRounds.length - 1),
       };
     });
+
+    if (updated && !previewActive && auth.currentUser && auth.currentUser.emailVerified) {
+      void updateDoc(doc(db, 'tournaments', updated.id), {
+        bracketConfig: nextConfig,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+  };
+
+  const handleSelectStage = (idx: number) => {
+    commitActiveTournamentState(
+      (prev) => ({
+        ...prev,
+        activeStageIndex: Math.max(0, Math.min(idx, Math.max(0, prev.rounds.length - 1))),
+      }),
+      { syncCloud: Boolean(auth.currentUser && auth.currentUser.emailVerified) }
+    );
   };
 
   const handleRollStage = (stageIndex: number) => {
-    setState((prev) => {
+    commitActiveTournamentState((prev) => {
       const stageCfg = prev.bracketConfig.stages[stageIndex];
       if (!stageCfg) return prev;
 
@@ -1094,7 +1669,7 @@ export default function App() {
   };
 
   const handleResetRolling = (stageIndex: number) => {
-    setState((prev) => ({
+    commitActiveTournamentState((prev) => ({
       ...prev,
       rounds: prev.rounds.map((r, idx) =>
         idx === stageIndex ? { ...r, tables: [], rolled: false, ended: false } : r
@@ -1108,7 +1683,7 @@ export default function App() {
     participantId: string,
     nextVal: boolean
   ) => {
-    setState((prev) => ({
+    commitActiveTournamentState((prev) => ({
       ...prev,
       rounds: prev.rounds.map((r, idx) =>
         idx !== stageIndex
@@ -1133,7 +1708,7 @@ export default function App() {
   };
 
   const handleEndMatchAdvance = (stageIndex: number) => {
-    setState((prev) => {
+    commitActiveTournamentState((prev) => {
       const nextStageIdx = stageIndex + 1;
       const curRound = prev.rounds[stageIndex];
       const curCfg = prev.bracketConfig.stages[stageIndex];
@@ -1179,7 +1754,7 @@ export default function App() {
     participantId: string,
     preset: ScorePresetKey | null
   ) => {
-    setState((prev) => ({
+    commitActiveTournamentState((prev) => ({
       ...prev,
       rounds: prev.rounds.map((r, idx) =>
         idx !== stageIndex
@@ -1209,7 +1784,7 @@ export default function App() {
     newName: string
   ) => {
     const parsed = extractTeamFromName(newName);
-    setState((prev) => ({
+    const updated = commitActiveTournamentState((prev) => ({
       ...prev,
       participants: prev.participants.map((p) =>
         p.id === participantId ? { ...p, name: parsed.fullName, team: parsed.team } : p
@@ -1234,6 +1809,16 @@ export default function App() {
             }
       ),
     }));
+
+    if (updated && !previewActive && auth.currentUser && auth.currentUser.emailVerified) {
+      const targetParticipant = updated.state.participants.find((p) => p.id === participantId);
+      if (targetParticipant) {
+        void setDoc(
+          doc(db, 'tournaments', updated.id, 'participants', participantId),
+          buildParticipantDocPayload(targetParticipant, updated.id, auth.currentUser.uid)
+        ).catch(() => {});
+      }
+    }
   };
 
   const handleToggleTableCompleted = (
@@ -1241,7 +1826,7 @@ export default function App() {
     tableNumber: number,
     completed: boolean
   ) => {
-    setState((prev) => ({
+    commitActiveTournamentState((prev) => ({
       ...prev,
       rounds: prev.rounds.map((r, idx) =>
         idx !== stageIndex
@@ -1261,7 +1846,7 @@ export default function App() {
     tableNumber: number,
     subRound: number
   ) => {
-    setState((prev) => ({
+    commitActiveTournamentState((prev) => ({
       ...prev,
       rounds: prev.rounds.map((r, idx) =>
         idx !== stageIndex
@@ -1286,10 +1871,17 @@ export default function App() {
   };
 
   const handleUpdateLivescoreSettings = (nextSettings: LivescoreSettings) => {
-    setState((prev) => ({
+    const updated = commitActiveTournamentState((prev) => ({
       ...prev,
       livescoreSettings: nextSettings,
     }));
+
+    if (updated && !previewActive && auth.currentUser && auth.currentUser.emailVerified) {
+      void updateDoc(doc(db, 'tournaments', updated.id), {
+        livescoreSettings: nextSettings,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
   };
 
   // ==================== MULTI-TOURNAMENT MANAGEMENT HANDLERS ====================
@@ -1325,23 +1917,15 @@ export default function App() {
 
     if (!previewActive && auth.currentUser && auth.currentUser.emailVerified) {
       const uid = auth.currentUser.uid;
-      const approvedCount = created.state.participants.filter(
-        (p) => p.status === 'approved'
-      ).length;
       void setDoc(doc(db, 'tournaments', created.id), {
-        name: created.name.slice(0, 100),
-        gameType: created.gameType,
-        maxPlayers: created.state.maxPlayers,
-        registeredPlayers: Math.min(approvedCount, created.state.maxPlayers),
-        prizePool: created.prizePool.slice(0, 40),
-        status: created.status,
-        scheduledDate: created.scheduledDate.slice(0, 30),
+        ...buildTournamentFirestoreFields(created),
         createdBy: uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       }).catch((error) => {
         handleFirestoreError(error, OperationType.CREATE, `tournaments/${created.id}`);
       });
+      void syncStateToCloud(created);
     }
   };
 
@@ -1351,35 +1935,23 @@ export default function App() {
   };
 
   const handleUpdateTournament = (id: string, patch: UpdateTournamentPatch) => {
-    let updatedItem: TournamentItem | null = null;
+    const existing = store.tournaments.find((t) => t.id === id);
+    if (!existing) return;
+    const updatedItem = updateTournamentItem(existing, patch);
 
     setStore((prev) => ({
       ...prev,
-      tournaments: prev.tournaments.map((trn) => {
-        if (trn.id !== id) return trn;
-        updatedItem = updateTournamentItem(trn, patch);
-        return updatedItem;
-      }),
+      tournaments: prev.tournaments.map((trn) => (trn.id === id ? updatedItem : trn)),
     }));
 
-    if (!previewActive && auth.currentUser && auth.currentUser.emailVerified && updatedItem) {
-      const itemRef = updatedItem as TournamentItem;
-      const nextMax = itemRef.state.maxPlayers;
-      const approvedCount = itemRef.state.participants.filter(
-        (p) => p.status === 'approved'
-      ).length;
+    if (!previewActive && auth.currentUser && auth.currentUser.emailVerified) {
       void updateDoc(doc(db, 'tournaments', id), {
-        name: itemRef.name,
-        gameType: itemRef.gameType,
-        maxPlayers: nextMax,
-        registeredPlayers: Math.min(approvedCount, nextMax),
-        prizePool: itemRef.prizePool,
-        status: itemRef.status,
-        scheduledDate: itemRef.scheduledDate,
+        ...buildTournamentFirestoreFields(updatedItem),
         updatedAt: serverTimestamp(),
-      }).catch(() => {
-        // Ignore if tournament exists locally before initial Cloud sync
+      }).catch((error) => {
+        handleFirestoreError(error, OperationType.UPDATE, `tournaments/${id}`);
       });
+      void syncStateToCloud(updatedItem);
     }
   };
 
@@ -1395,36 +1967,57 @@ export default function App() {
       void updateDoc(doc(db, 'tournaments', id), {
         status: nextStatus,
         updatedAt: serverTimestamp(),
-      }).catch(() => {});
+      }).catch((error) => {
+        handleFirestoreError(error, OperationType.UPDATE, `tournaments/${id}`);
+      });
     }
   };
 
   const handleDeleteTournament = (id: string) => {
-    deletedTournamentIdsRef.current.add(id);
     if (editingTournamentId === id) {
       setEditingTournamentId(null);
     }
 
+    const target = store.tournaments.find((t) => t.id === id);
     setStore((prev) => deleteTournamentFromStore(prev, id));
 
     if (!previewActive && auth.currentUser && auth.currentUser.emailVerified && session?.verifiedRole) {
-      void deleteDoc(doc(db, 'tournaments', id)).catch(() => {});
+      target?.state.participants.forEach((p) => {
+        void deleteDoc(doc(db, 'tournaments', id, 'participants', p.id)).catch(() => {});
+      });
+      void deleteDoc(doc(db, 'tournaments', id)).catch((error) => {
+        handleFirestoreError(error, OperationType.DELETE, `tournaments/${id}`);
+      });
       void deleteDoc(doc(db, 'app_state', id)).catch(() => {});
     }
   };
 
   const handleUpdateBranding = async (nextBranding: AppBranding) => {
-    const urlChanged =
-      nextBranding.backgroundUrl !== activeTournament.state.branding.backgroundUrl ||
-      nextBranding.logoUrl !== activeTournament.state.branding.logoUrl;
-
-    const updatedActive: TournamentItem = {
-      ...activeTournament,
-      state: {
-        ...activeTournament.state,
-        branding: nextBranding,
-      },
+    const defaults = buildDefaultBranding();
+    const safeBranding: AppBranding = {
+      backgroundUrl: sanitizeFirestoreMediaUrl(nextBranding.backgroundUrl, defaults.backgroundUrl),
+      backgroundOpacity: clampOpacity(nextBranding.backgroundOpacity, defaults.backgroundOpacity),
+      logoUrl: sanitizeFirestoreMediaUrl(nextBranding.logoUrl, defaults.logoUrl),
+      logoOpacity: clampOpacity(nextBranding.logoOpacity, defaults.logoOpacity),
     };
+
+    const prevBranding = activeTournament ? activeTournament.state.branding : globalBranding;
+    const urlChanged =
+      safeBranding.backgroundUrl !== prevBranding.backgroundUrl ||
+      safeBranding.logoUrl !== prevBranding.logoUrl;
+
+    setGlobalBranding(safeBranding);
+    globalBrandingRef.current = safeBranding;
+
+    const updatedActive: TournamentItem | null = activeTournament
+      ? {
+          ...activeTournament,
+          state: {
+            ...activeTournament.state,
+            branding: safeBranding,
+          },
+        }
+      : null;
 
     setStore((prev) => ({
       ...prev,
@@ -1432,31 +2025,28 @@ export default function App() {
         ...trn,
         state: {
           ...trn.state,
-          branding: nextBranding,
+          branding: safeBranding,
         },
       })),
     }));
 
     if (previewActive || !auth.currentUser || !auth.currentUser.emailVerified) {
-      setCloudStatus('Tampilan diperbarui lokal (login Google untuk simpan ke Cloud Firestore)');
+      setCloudStatus('Login Google Admin untuk menyimpan tampilan ke Cloud Firestore');
       return;
     }
 
     const persistBranding = async () => {
       if (!auth.currentUser || !auth.currentUser.emailVerified) return;
-      try {
-        await setDoc(doc(db, 'app_settings', 'branding'), {
-          backgroundUrl: nextBranding.backgroundUrl.slice(0, 2048),
-          backgroundOpacity: Math.min(1, Math.max(0.1, nextBranding.backgroundOpacity)),
-          logoUrl: nextBranding.logoUrl.slice(0, 2048),
-          logoOpacity: Math.min(1, Math.max(0.1, nextBranding.logoOpacity)),
-          updatedBy: auth.currentUser.uid,
+      await persistAppSettings(safeBranding, orientationModeRef.current, adSlotsRef.current);
+      if (updatedActive) {
+        void updateDoc(doc(db, 'tournaments', updatedActive.id), {
+          logoUrl: safeBranding.logoUrl,
+          backgroundUrl: safeBranding.backgroundUrl,
+          logoOpacity: safeBranding.logoOpacity,
+          backgroundOpacity: safeBranding.backgroundOpacity,
           updatedAt: serverTimestamp(),
-        });
+        }).catch(() => {});
         await syncStateToCloud(updatedActive);
-        setCloudStatus('URL gambar tampilan tersimpan ke Cloud Firestore');
-      } catch (error) {
-        handleFirestoreError(error, OperationType.WRITE, 'app_settings/branding');
       }
     };
 
@@ -1475,45 +2065,59 @@ export default function App() {
     }
   };
 
+  const handleUpdateAdSlots = async (nextSlots: AdSlot[]) => {
+    const cleanSlots = sanitizeAdSlots(nextSlots);
+    setAdSlots(cleanSlots);
+    adSlotsRef.current = cleanSlots;
+    await persistAppSettings(globalBrandingRef.current, orientationModeRef.current, cleanSlots);
+  };
+
   const handleCreateAdminAccount = (account: ManagedAdminAccount) => {
-    setStore((prev) => ({
-      ...prev,
-      tournaments: prev.tournaments.map((trn) => ({
-        ...trn,
-        state: {
-          ...trn.state,
-          adminAccounts: [...trn.state.adminAccounts, account],
-        },
-      })),
-    }));
+    setManagedAdmins((prev) => [account, ...prev]);
+    if (!previewActive && auth.currentUser && auth.currentUser.emailVerified) {
+      void setDoc(doc(db, 'managed_admins', account.id), {
+        id: account.id,
+        adminId: account.adminId,
+        displayName: account.displayName.slice(0, 80),
+        passwordHash: account.passwordHash,
+        role: account.role,
+        active: account.active,
+        createdAtMs: account.createdAtMs,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch((error) => {
+        handleFirestoreError(error, OperationType.CREATE, `managed_admins/${account.id}`);
+      });
+    }
   };
 
   const handleUpdateAdminAccount = (id: string, patch: Partial<ManagedAdminAccount>) => {
-    setStore((prev) => ({
-      ...prev,
-      tournaments: prev.tournaments.map((trn) => ({
-        ...trn,
-        state: {
-          ...trn.state,
-          adminAccounts: trn.state.adminAccounts.map((a) =>
-            a.id === id ? { ...a, ...patch } : a
-          ),
-        },
-      })),
-    }));
+    setManagedAdmins((prev) =>
+      prev.map((a) => (a.id === id ? { ...a, ...patch } : a))
+    );
+    if (!previewActive && auth.currentUser && auth.currentUser.emailVerified) {
+      const updatePayload: Record<string, unknown> = {
+        updatedAt: serverTimestamp(),
+      };
+      if (patch.adminId !== undefined) updatePayload.adminId = patch.adminId;
+      if (patch.displayName !== undefined) updatePayload.displayName = patch.displayName.slice(0, 80);
+      if (patch.passwordHash !== undefined) updatePayload.passwordHash = patch.passwordHash;
+      if (patch.role !== undefined) updatePayload.role = patch.role;
+      if (patch.active !== undefined) updatePayload.active = patch.active;
+
+      void updateDoc(doc(db, 'managed_admins', id), updatePayload).catch((error) => {
+        handleFirestoreError(error, OperationType.UPDATE, `managed_admins/${id}`);
+      });
+    }
   };
 
   const handleDeleteAdminAccount = (id: string) => {
-    setStore((prev) => ({
-      ...prev,
-      tournaments: prev.tournaments.map((trn) => ({
-        ...trn,
-        state: {
-          ...trn.state,
-          adminAccounts: trn.state.adminAccounts.filter((a) => a.id !== id),
-        },
-      })),
-    }));
+    setManagedAdmins((prev) => prev.filter((a) => a.id !== id));
+    if (!previewActive && auth.currentUser && auth.currentUser.emailVerified) {
+      void deleteDoc(doc(db, 'managed_admins', id)).catch((error) => {
+        handleFirestoreError(error, OperationType.DELETE, `managed_admins/${id}`);
+      });
+    }
   };
 
   // ==================== RENDER ROUTING ====================
@@ -1592,6 +2196,7 @@ export default function App() {
         session={effectiveSession}
         activeSection={safeSection}
         branding={state.branding}
+        adSlots={adSlots}
         orientationMode={orientationMode}
         onCycleOrientation={cycleOrientation}
         onSelectSection={setActiveSection}
@@ -1600,7 +2205,7 @@ export default function App() {
         approvedCount={approvedCount}
         maxPlayers={state.maxPlayers}
         tournaments={store.tournaments}
-        activeTournamentId={activeTournament.id}
+        activeTournamentId={activeTournamentId}
         onSelectTournament={(id) => handleSelectTournament(id)}
         onEditTournament={isAdmin ? handleLaunchEditTournament : undefined}
         onDeleteTournament={isAdmin ? handleDeleteTournament : undefined}
@@ -1621,7 +2226,7 @@ export default function App() {
     },
     peserta: {
       title: 'MANAGE PARTICIPANT',
-      subtitle: 'Register Roster, Pencarian Peserta, Edit/Hapus Data & Reset Default Participant',
+      subtitle: 'Register Roster Resmi Real-Time, Pencarian Peserta & Kelola Data Pemain',
     },
     bagan: {
       title: 'ROLLING & BAGAN TURNAMEN',
@@ -1645,7 +2250,7 @@ export default function App() {
     },
     pengaturan: {
       title: 'PENGATURAN APLIKASI',
-      subtitle: 'Kustomisasi Background & Logo (Opacity), Rotasi Layar & Manajemen ID Admin',
+      subtitle: 'Kustomisasi Background & Logo (Opacity), Slot Iklan, Rotasi Layar & Manajemen ID Admin',
     },
   };
 
@@ -1662,7 +2267,7 @@ export default function App() {
       title={meta.title}
       subtitle={meta.subtitle}
       tournaments={store.tournaments}
-      activeTournamentId={activeTournament.id}
+      activeTournamentId={activeTournamentId}
       onSelectTournament={(id) => handleSelectTournament(id)}
       onEditTournament={isAdmin ? handleLaunchEditTournament : undefined}
       onDeleteTournament={isAdmin ? handleDeleteTournament : undefined}
@@ -1672,7 +2277,7 @@ export default function App() {
       {safeSection === 'turnamen' && isAdmin && (
         <TournamentCreatePage
           tournaments={store.tournaments}
-          activeTournamentId={activeTournament.id}
+          activeTournamentId={activeTournamentId}
           currentActorUid={effectiveSession?.uid ?? 'super_admin'}
           initialEditingId={editingTournamentId}
           onClearInitialEditing={() => setEditingTournamentId(null)}
@@ -1687,8 +2292,8 @@ export default function App() {
       {safeSection === 'registrasi' && (
         <RegistrationPage
           state={state}
-          activeTournamentId={activeTournament.id}
-          activeTournamentName={activeTournament.name}
+          activeTournamentId={activeTournamentId}
+          activeTournamentName={activeTournament?.name ?? 'Belum Ada Turnamen'}
           tournaments={store.tournaments.map((t) => ({ id: t.id, name: t.name }))}
           cloudRegistrations={cloudPublicRegistrations}
           isAdmin={isAdmin}
@@ -1708,7 +2313,7 @@ export default function App() {
           onAddParticipant={handleAdminAddManual}
           onUpdateParticipant={handleUpdateParticipant}
           onDeleteParticipant={handleDeleteParticipant}
-          onResetDefaultParticipants={handleResetDefaultParticipants}
+          onClearAllParticipants={handleClearAllParticipants}
         />
       )}
 
@@ -1716,14 +2321,14 @@ export default function App() {
         <BracketRollingPage
           state={state}
           isAdmin={isAdmin}
-          onSelectStage={(idx) => setState((prev) => ({ ...prev, activeStageIndex: idx }))}
+          onSelectStage={handleSelectStage}
           onUpdateBracketConfig={handleUpdateBracketConfig}
           onRollStage={handleRollStage}
           onResetRolling={handleResetRolling}
           onTogglePlayerQualified={handleTogglePlayerQualified}
           onEndMatchAdvance={handleEndMatchAdvance}
           onOpenTableLivescore={(stageIdx, tableNum) => {
-            setState((prev) => ({ ...prev, activeStageIndex: stageIdx }));
+            handleSelectStage(stageIdx);
             setSelectedLivescoreTable(tableNum);
             setActiveSection('livescore');
           }}
@@ -1744,7 +2349,7 @@ export default function App() {
               : 'input'
           }
           initialTableNumber={selectedLivescoreTable}
-          onSelectStage={(idx) => setState((prev) => ({ ...prev, activeStageIndex: idx }))}
+          onSelectStage={handleSelectStage}
           onAssignScore={handleAssignScore}
           onEditTablePlayerName={handleEditTablePlayerName}
           onToggleTableCompleted={handleToggleTableCompleted}
@@ -1759,15 +2364,21 @@ export default function App() {
           session={effectiveSession}
           state={state}
           orientationMode={orientationMode}
-          onSetOrientationMode={applyOrientation}
+          adSlots={adSlots}
+          onSetOrientationMode={(mode) => applyOrientation(mode, true)}
           onUpdateBranding={handleUpdateBranding}
+          onUpdateAdSlots={handleUpdateAdSlots}
           onCreateAdminAccount={handleCreateAdminAccount}
           onUpdateAdminAccount={handleUpdateAdminAccount}
           onDeleteAdminAccount={handleDeleteAdminAccount}
           onUpdateSelfDisplayName={(nextName) =>
             setSession((prev) => (prev ? { ...prev, displayName: nextName } : prev))
           }
-          onSyncToCloud={() => syncStateToCloud(activeTournament)}
+          onSyncToCloud={async () => {
+            if (activeTournament) {
+              await syncStateToCloud(activeTournament);
+            }
+          }}
           cloudStatus={cloudStatus}
         />
       )}

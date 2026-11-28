@@ -80,9 +80,9 @@ export const TournamentCreatePage: React.FC<TournamentCreatePageProps> = ({
   const [name, setName] = useState('');
   const [gameType, setGameType] = useState<TournamentGameType>('Kartu Song');
   const [scheduledDate, setScheduledDate] = useState(getTodayIsoDate());
-  const [prizePool, setPrizePool] = useState('Rp 15.000.000');
-  const [entryFee, setEntryFee] = useState('Rp 100.000');
-  const [location, setLocation] = useState('NNC Arena Utama');
+  const [prizePool, setPrizePool] = useState('');
+  const [entryFee, setEntryFee] = useState('');
+  const [location, setLocation] = useState('');
   const [status, setStatus] = useState<TournamentLifecycleStatus>('open');
   const [maxPlayers, setMaxPlayers] = useState<number>(40);
   const [initialTableCount, setInitialTableCount] = useState<number>(8);
@@ -91,10 +91,7 @@ export const TournamentCreatePage: React.FC<TournamentCreatePageProps> = ({
   const [targetMode, setTargetMode] = useState<'points' | 'rounds'>('rounds');
   const [targetPoints, setTargetPoints] = useState<number>(30);
   const [targetRounds, setTargetRounds] = useState<number>(6);
-  const [whatsappGroupLink, setWhatsappGroupLink] = useState(
-    'https://chat.whatsapp.com/NNCArenaOfficial'
-  );
-  const [seedSampleParticipants, setSeedSampleParticipants] = useState(false);
+  const [whatsappGroupLink, setWhatsappGroupLink] = useState('');
 
   const [formError, setFormError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -117,9 +114,9 @@ export const TournamentCreatePage: React.FC<TournamentCreatePageProps> = ({
     setName('');
     setGameType('Kartu Song');
     setScheduledDate(getTodayIsoDate());
-    setPrizePool('Rp 15.000.000');
-    setEntryFee('Rp 100.000');
-    setLocation('NNC Arena Utama');
+    setPrizePool('');
+    setEntryFee('');
+    setLocation('');
     setStatus('open');
     setMaxPlayers(40);
     setInitialTableCount(8);
@@ -128,8 +125,7 @@ export const TournamentCreatePage: React.FC<TournamentCreatePageProps> = ({
     setTargetMode('rounds');
     setTargetPoints(30);
     setTargetRounds(6);
-    setWhatsappGroupLink('https://chat.whatsapp.com/NNCArenaOfficial');
-    setSeedSampleParticipants(false);
+    setWhatsappGroupLink('');
     setFormError(null);
   };
 
@@ -150,7 +146,6 @@ export const TournamentCreatePage: React.FC<TournamentCreatePageProps> = ({
     setTargetPoints(item.state.livescoreSettings.targetPoints);
     setTargetRounds(item.state.livescoreSettings.targetRounds);
     setWhatsappGroupLink(item.state.whatsappGroupLink);
-    setSeedSampleParticipants(false);
     setConfirmDeleteId(null);
     setFormError(null);
 
@@ -204,8 +199,8 @@ export const TournamentCreatePage: React.FC<TournamentCreatePageProps> = ({
         gameType,
         scheduledDate: cleanDate,
         prizePool: cleanPrize,
-        location: location.trim() || 'NNC Arena Utama',
-        entryFee: entryFee.trim() || 'Gratis',
+        location: location.trim(),
+        entryFee: entryFee.trim(),
         status,
         maxPlayers,
         initialTableCount,
@@ -226,8 +221,8 @@ export const TournamentCreatePage: React.FC<TournamentCreatePageProps> = ({
       gameType,
       scheduledDate: cleanDate,
       prizePool: cleanPrize,
-      location: location.trim() || 'NNC Arena Utama',
-      entryFee: entryFee.trim() || 'Gratis',
+      location: location.trim(),
+      entryFee: entryFee.trim(),
       status,
       maxPlayers,
       initialTableCount,
@@ -237,7 +232,6 @@ export const TournamentCreatePage: React.FC<TournamentCreatePageProps> = ({
       targetPoints,
       targetRounds,
       whatsappGroupLink: whatsappGroupLink.trim(),
-      seedSampleParticipants,
       createdBy: currentActorUid,
     });
     flashNotice(`Turnamen "${cleanName}" berhasil dibuat dan diaktifkan di menu.`);
@@ -654,19 +648,6 @@ export const TournamentCreatePage: React.FC<TournamentCreatePageProps> = ({
                 </div>
               </div>
 
-              {!editingId && (
-                <label className="flex items-start gap-2.5 pt-1 text-xs text-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={seedSampleParticipants}
-                    onChange={(e) => setSeedSampleParticipants(e.target.checked)}
-                    className="mt-0.5 accent-amber-400"
-                  />
-                  <span>
-                    Isi otomatis 40 peserta contoh (untuk uji coba rolling bagan dan livescore secara langsung)
-                  </span>
-                </label>
-              )}
             </div>
 
             {formError && (
@@ -765,24 +746,31 @@ export const TournamentCreatePage: React.FC<TournamentCreatePageProps> = ({
               <div className="py-10 px-4 text-center space-y-2">
                 <Trophy className="w-8 h-8 text-slate-600 mx-auto" aria-hidden="true" />
                 <p className="text-sm font-semibold text-slate-300">
-                  Tidak ada turnamen yang sesuai filter.
+                  {tournaments.length === 0
+                    ? 'Belum ada turnamen di Cloud Firestore.'
+                    : 'Tidak ada turnamen yang sesuai filter.'}
                 </p>
                 <p className="text-xs text-slate-400">
-                  Ubah kata kunci pencarian atau buat turnamen baru di panel sebelah kiri.
+                  {tournaments.length === 0
+                    ? 'Buat turnamen pertama Anda di panel sebelah kiri; data akan langsung tersinkronisasi real-time ke semua perangkat.'
+                    : 'Ubah kata kunci pencarian atau buat turnamen baru di panel sebelah kiri.'}
                 </p>
               </div>
             ) : (
               filteredTournaments.map((item) => {
                 const isActive = item.id === activeTournamentId;
                 const isBeingEdited = item.id === editingId;
-                const approvedCount = item.state.participants.filter(
+                const rosterApprovedCount = item.state.participants.filter(
                   (p) => p.status === 'approved'
                 ).length;
+                const approvedCount =
+                  item.state.participants.length > 0
+                    ? rosterApprovedCount
+                    : (item.registeredPlayers ?? 0);
                 const pendingCount = item.state.participants.filter(
                   (p) => p.status === 'pending'
                 ).length;
                 const isConfirmingDelete = confirmDeleteId === item.id;
-                const canDelete = tournaments.length > 1;
 
                 return (
                   <article
@@ -906,17 +894,12 @@ export const TournamentCreatePage: React.FC<TournamentCreatePageProps> = ({
 
                         <button
                           type="button"
-                          disabled={!canDelete}
                           onClick={() =>
                             setConfirmDeleteId(isConfirmingDelete ? null : item.id)
                           }
                           aria-label={`Hapus ${item.name}`}
-                          title={
-                            canDelete
-                              ? `Hapus turnamen ${item.name}`
-                              : 'Minimal 1 turnamen harus tersedia'
-                          }
-                          className="h-8 px-2.5 rounded-lg border border-red-500/45 bg-red-950/55 hover:bg-red-900/75 text-red-200 text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap disabled:opacity-40 disabled:cursor-not-allowed"
+                          title={`Hapus turnamen ${item.name}`}
+                          className="h-8 px-2.5 rounded-lg border border-red-500/45 bg-red-950/55 hover:bg-red-900/75 text-red-200 text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap"
                         >
                           <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                           <span>Hapus</span>
@@ -925,7 +908,7 @@ export const TournamentCreatePage: React.FC<TournamentCreatePageProps> = ({
                     </div>
 
                     {/* Inline 2-Step Delete Confirmation Banner */}
-                    {isConfirmingDelete && canDelete && (
+                    {isConfirmingDelete && (
                       <div
                         role="alert"
                         className="mt-3 rounded-xl border border-red-500/50 bg-red-950/60 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-red-100"
